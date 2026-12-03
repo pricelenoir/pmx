@@ -61,10 +61,6 @@ def fmt_micros(m: Micros) -> str:
     return _fmt_fixed(m, 6)
 
 
-def notional(price: Price, qty: Qty) -> Micros:
-    return price * qty
-
-
 def complement(p: Price) -> Price:
     """NO price for a YES price (a NO bid at p is a YES ask at 1 - p)."""
     return ONE_DOLLAR - p

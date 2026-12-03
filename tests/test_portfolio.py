@@ -156,6 +156,8 @@ def test_settled_positions_leave_the_live_set_with_every_number_kept():
     before = {sc: _stats(st(sc, "paper")) for sc in ("portfolio", "strategy:b", "slot:b/" + G2B)}
     b.settle(G2B, 10_000)
     assert not any(k[2] == G2B for k in b.t._pos), "settled: folded into totals"
+    assert ("paper", "b/" + G2B) not in b.t._by_slot, "and out of the per-slot index"
+    assert {(m, s, t) for (m, s), held in b.t._by_slot.items() for t in held} == set(b.t._pos)
     s = st("slot:b/" + G2B, "paper")
     assert (s.realized, s.fees, s.equity, s.open_positions) == (5_600_000, 150_000, 5_450_000, 0)
     assert st("strategy:b", "paper").equity == 5_450_000 and "strategy:b" in b.t._scopes("paper")
@@ -219,6 +221,11 @@ def test_markouts_land_exactly_when_engine_time_passes():
     m = {r["fill_id"]: r for r in led.fill_meta("paper")}
     assert m["f1"]["markout_1m"] == m["f1"]["markout_5m"] == 1_200_000
     assert led.equity_series("paper", "portfolio"), "equity snapshots on fills and every 10 s"
+    slot_rows = len(led.equity_series("paper", "slot:a/" + G1H))
+    b.book(G1H, 5_500, 5_700)  # the slot's unrealized moves
+    b.send(Timer(t_fill + 310_000), at=t_fill + 310_000)
+    assert len(led.equity_series("paper", "portfolio")) > 1
+    assert len(led.equity_series("paper", "slot:a/" + G1H)) == slot_rows, "slots write on fills, not every 10 s"
 
 
 def test_restart_restores_positions_and_todays_opening_equity(tmp_path):

@@ -4,7 +4,7 @@ subpenny grids make fixed arrays wasteful, and real books hold tens of levels.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from pmx.core.types import BookDelta, BookSide, BookSnapshot, MarketEvent, StreamReset
 from pmx.core.units import Price, Qty
@@ -87,10 +87,12 @@ class OrderBook:
 
 class BookTracker:
     """Books for many contracts, kept honest across resets: after a `StreamReset` a
-    book is dropped until its next snapshot, and deltas for unknown books are ignored."""
+    book is dropped until its next snapshot, and deltas for unknown books are ignored. A delta the book
+    can't take drops it too and calls `on_drop(venue, ticker)`, so the source can re-snapshot."""
 
     def __init__(self) -> None:
         self.books: dict[tuple[str, str], OrderBook] = {}
+        self.on_drop: list[Callable[[str, str], None]] = []
 
     def get(self, venue: str, ticker: str) -> OrderBook | None:
         return self.books.get((venue, ticker))
@@ -113,6 +115,8 @@ class BookTracker:
                 book.apply(ev)
             except BookError:
                 del self.books[(ev.venue, ev.ticker)]
+                for hook in self.on_drop:
+                    hook(ev.venue, ev.ticker)
                 return None
             return book
         return None

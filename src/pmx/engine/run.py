@@ -61,6 +61,8 @@ from pmx.sources.timer import TimerSource
 
 log = logging.getLogger(__name__)
 
+RESYNC_EVERY_MS = 60_000  # re-snapshots asked for by books that dropped a bad delta
+
 
 class RunLog:
     """The engine's publisher in `pmx run`: everything goes to the tap; the events a run log should show — logs,
@@ -284,6 +286,8 @@ class System:
             "kalshi", KalshiMarketData.Params(series=series, tickers=tickers, mode=mode, trades_s=trades_s),
             venue=venue)
         self.engine.on_sleep_gap.append(lambda gap_ms: self.market.resync())
+        self.state.books.on_drop.append(self._book_dropped)
+        self._resynced_ms = -RESYNC_EVERY_MS
         self.engine.on_sleep_gap.append(lambda gap_ms: self.alerts.sleep_gap(gap_ms, self.clock.now_ms()))
         eng = self.engine
         self.sources: list[tuple[Any, Any]] = [
@@ -378,6 +382,14 @@ class System:
                 log.warning("still running after %.0f s, canceled: %s", self.close_s, t.get_name())
                 t.cancel()
             self._close()
+
+    def _book_dropped(self, venue: str, ticker: str) -> None:
+        """A delta the book couldn't take: re-snapshot (at most once a minute, in case one keeps coming)."""
+        now = self.clock.now_ms()
+        log.warning("%s %s: a book update didn't fit the book; dropped until it re-snapshots", venue, ticker)
+        if now - self._resynced_ms >= RESYNC_EVERY_MS:
+            self._resynced_ms = now
+            self.market.resync()
 
     def _warm(self, now_ms: int) -> int:
         """Replay recorded data so the slots start warm (4d): the day's records before the last `warmup_s` (the

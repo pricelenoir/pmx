@@ -1,60 +1,15 @@
-"""Where `pmx serve` gets its data: Kalshi through the engine (the websocket with an API key, else REST
-polling) and on to the feed process, or a recorded day replayed into a hub in this process."""
+"""`pmx serve --replay`: a recorded day replayed into a hub in this process (live `pmx serve` is the engine
+without strategies: `engine/run.py`)."""
 
 from __future__ import annotations
 
 import asyncio
-import logging
-from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal
 
 from pmx.connectors.base import Decoder
-from pmx.connectors.kalshi.venue import KalshiVenue
-from pmx.feed import proto
 from pmx.feed.hub import FeedHub
-from pmx.recorder.daemon import RecorderConfig
 from pmx.recorder.replay import replay
-
-log = logging.getLogger(__name__)
-
-
-async def run_market_feed(venue: KalshiVenue, cfg: RecorderConfig, sock: Path, hello: proto.Hello,
-                          stop: asyncio.Event, *, mode: Literal["live", "poll"], trades_s: float = 2.0,
-                          recorder: Any = None, sources: Sequence[Any] = (), models: Sequence[Any] = (),
-                          linkers: Mapping[str, Any] | None = None) -> None:
-    """The market-data service behind `pmx serve`: the engine with no strategies, fed by the Kalshi market
-    source (plus the account source with a key), a timer, and any other `sources` (outside data, linked
-    to markets by `linkers`), running `models`, publishing through the tap to the feed process, which
-    serves viewers on `sock`."""
-    from pmx.engine.clock import LiveClock
-    from pmx.engine.engine import Engine, Tap
-    from pmx.engine.state import State
-    from pmx.feed.server import EngineLink, TapPublisher, market_snapshot
-    from pmx.sources.kalshi import KalshiAccount, KalshiMarketData
-    from pmx.sources.timer import TimerSource
-
-    state = State(linkers)
-    clock = LiveClock()
-    link = EngineLink(sock, hello, snapshot=lambda: market_snapshot(state), clock=clock.now_ms,
-                      tickers_of=lambda entity: state.tickers_of.get(entity, ()))
-    tap = link.tap = Tap(link.deliver)
-    if models:
-        TapPublisher(tap, clock.now_ms).set_models([m.name for m in models])
-    engine = Engine(clock, state, models=models, publisher=tap, recorder=recorder)
-    params = KalshiMarketData.Params(series=cfg.series, tickers=cfg.tickers, refresh_s=cfg.refresh_s, mode=mode,
-                                     trades_s=trades_s)
-    market = KalshiMarketData(venue.name, params, venue=venue)
-    engine.on_sleep_gap.append(lambda gap_ms: market.resync())
-    work = [engine.run(stop), tap.run(stop), link.run(stop),
-            market.run(engine.source(venue.name, max=100_000, policy="reset", venue=venue.name), stop),
-            TimerSource("timer").run(engine.source("timer", policy="drop_oldest"), stop)]
-    if venue.signer is not None:
-        work.append(KalshiAccount("account", venue=venue).run(engine.source("account", policy="drop_oldest"), stop))
-    work += [src.run(engine.source(src.name), stop) for src in sources]
-    log.info("market feed: %s, %d series, %d tickers", mode, len(cfg.series), len(cfg.tickers))
-    await asyncio.gather(*work)
 
 
 async def run_replay(

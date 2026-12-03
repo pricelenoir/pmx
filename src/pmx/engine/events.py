@@ -162,7 +162,7 @@ class SlotStatus(msgspec.Struct, frozen=True):
     strategy: str
     ticker: str
     mode: Mode
-    state: Literal["warming", "idle", "active", "halted", "error"]
+    state: Literal["warming", "idle", "active", "halted", "error", "stopped"]  # stopped: gone, viewers drop it
     position: Qty
     realized: Micros
     unrealized: Micros

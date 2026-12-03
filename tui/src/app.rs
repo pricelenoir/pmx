@@ -170,7 +170,7 @@ impl Range {
         }
     }
 
-    /// First wall ms in range; `midnight_ms` is local midnight today.
+    /// First wall ms in range; `midnight_ms` is midnight today in New York (`fmt::midnight`).
     pub fn start_ms(self, midnight_ms: i64) -> i64 {
         match self {
             Range::Today => midnight_ms,

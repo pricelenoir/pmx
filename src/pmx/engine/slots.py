@@ -179,7 +179,9 @@ class Slot:
         """Its hooks run."""
         return not (self.error or self.halted or self.stopped)
 
-    def state(self, position: int, working: int) -> Literal["warming", "idle", "active", "halted", "error"]:
+    def state(self, position: int, working: int) -> Literal["warming", "idle", "active", "halted", "error", "stopped"]:
+        if self.stopped:
+            return "stopped"
         if self.error:
             return "error"
         if self.halted:

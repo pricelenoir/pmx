@@ -12,8 +12,7 @@ path are deterministic. Same step times as the `scripted` strategy:
 
 For system tests of the advisor path, `think_s` makes each step a stand-in model call through
 `env.call` first (so timeouts and budgets apply), and `fail` raises at the end of every pass (so the
-worker restarts it). It reads nothing it doesn't need, is deterministic, and has learned nothing
-(`trained_until` is the epoch): backtests may run it."""
+worker restarts it). It reads nothing it doesn't need."""
 
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ import asyncio
 import contextlib
 import re
 import tomllib
-from typing import ClassVar, Literal
+from typing import Literal
 
 import msgspec
 
@@ -61,8 +60,6 @@ class Step(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 @advisor("scripted_advice")
 class ScriptedAdvice:
-    deterministic: ClassVar[bool] = True
-    trained_until: ClassVar[str] = "1970-01-01"
 
     class Params(AdvisorParams, frozen=True, kw_only=True):
         script: str = ""  # a TOML file of steps

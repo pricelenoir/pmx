@@ -361,6 +361,11 @@ impl Feed {
         self.events_total += 1;
     }
 
+    /// A message this viewer couldn't read (a field of the wrong type): logged and skipped.
+    pub fn skipped(&mut self, why: String, now_ms: i64) {
+        self.event(now_ms, Level::Warn, "FEED", "viewer", format!("skipped a message it couldn't read: {why}"));
+    }
+
     /// Everything the server sends lands here. `now_ms` is local wall time (for charts).
     pub fn on_msg(&mut self, msg: Msg, now_ms: i64) {
         match msg {
@@ -534,7 +539,11 @@ impl Feed {
                     let text = format!("slot {}: {}", s.state, s.last_action);
                     self.event(s.ts_ms, Level::Error, "SLOT", &s.slot, text);
                 }
-                self.slots.insert(s.slot.clone(), s);
+                if s.state == "stopped" {
+                    self.slots.remove(&s.slot);
+                } else {
+                    self.slots.insert(s.slot.clone(), s);
+                }
                 self.values_changed = true;
             }
             Msg::Order(o) => {
@@ -691,6 +700,17 @@ pub(crate) mod tests {
         assert_eq!(hou.book.as_ref().unwrap().levels(Side::Bid).count(), 10);
         let b68 = &g.markets["DEMO-HIGHNY-26OCT18-B68"];
         assert!(b68.book.is_none() && b68.bbo() == (None, None), "stale clears the summary too");
+    }
+
+    #[test]
+    fn a_stopped_slot_is_dropped() {
+        let mut f = fixture(0);
+        let line = r#"{"t":"slot","slot":"smoke/DEMO-HIGHNY-26OCT18-B68","strategy":"smoke","ticker":"DEMO-HIGHNY-26OCT18-B68","mode":"live","state":"stopped","position":0,"realized":0,"unrealized":0,"fees":0,"working":0,"last_action":"stopped: closed","ts_ms":2}"#;
+        f.on_msg(parse(line).unwrap(), 2);
+        assert!(
+            !f.slots.contains_key("smoke/DEMO-HIGHNY-26OCT18-B68")
+                && f.slots.contains_key("mm/DEMO-NFL-26OCT18HOUJAC-HOU")
+        );
     }
 
     #[test]

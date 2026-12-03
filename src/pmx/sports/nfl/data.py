@@ -7,7 +7,6 @@ import logging
 from pathlib import Path
 
 import httpx
-import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
@@ -103,24 +102,3 @@ def states(root: Path, seasons: list[int], *, season_types: tuple[str, ...] = ("
         pl.col("vegas_home_wp").alias("nflfastr_wp"), "desc",
     )
 
-
-def feature_inputs(df: pl.DataFrame, prior_logit: np.ndarray) -> dict[str, np.ndarray]:
-    """Keyword arguments for `features.build` from a `states()` frame."""
-    poss = df["poss"].to_numpy().astype(float)
-    has_ball = poss != 0
-    def col(name: str) -> np.ndarray:
-        return df[name].cast(pl.Float64).fill_null(np.nan).to_numpy()
-    return {
-        "prior_logit": prior_logit,
-        "score_diff": col("score_diff"),
-        "secs_left": col("secs_left"),
-        "half_secs_left": col("half_secs_left"),
-        "poss": poss,
-        "down": np.where(has_ball, col("down"), np.nan),
-        "ydstogo": np.where(has_ball & ~np.isnan(col("down")), col("ydstogo"), np.nan),
-        "yte": np.where(has_ball, col("yte"), np.nan),
-        "home_to": col("home_to"),
-        "away_to": col("away_to"),
-        "home_rec_2h": col("home_rec_2h"),
-        "is_ot": col("is_ot"),
-    }

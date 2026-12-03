@@ -7,6 +7,7 @@ import asyncio
 import logging
 import logging.handlers
 import sys
+import time
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -41,6 +42,28 @@ def _promotion_gate(cfg, env: str, skip: str | None) -> None:
         logging.getLogger("pmx.run").warning("promotion gate skipped for %s: %s", ", ".join(failed), skip)
 
 
+CRASH_LOOP = (4, 300_000)  # this many runs in this many ms that never stopped cleanly: don't start live again
+
+
+def crash_loop(ledger_path: Path, env: str, now_ms: int) -> str | None:
+    """Why not to start live trading: the last runs all died within minutes (a supervisor restarting a crash, which
+    launchd does without limit), or None."""
+    from pmx.analytics.stats import ReadOnly
+
+    if not ledger_path.exists():
+        return None
+    led = ReadOnly(ledger_path, env)
+    try:
+        rows = led.db.execute("SELECT started_ms, ended_ms FROM runs WHERE env=? ORDER BY started_ms DESC LIMIT ?",
+                              (env, CRASH_LOOP[0])).fetchall()
+    finally:
+        led.close()
+    n, window = CRASH_LOOP
+    if len(rows) == n and all(ended is None and now_ms - started < window for started, ended in rows):
+        return f"the last {n} runs ({env}) all ended without stopping cleanly within {window // 60_000} minutes"
+    return None
+
+
 async def run_engine(args: argparse.Namespace, *, strategies: bool = True) -> None:
     """`pmx run`; `pmx serve` is the same with no strategies and nothing recorded."""
     from pmx.connectors.kalshi.config import KalshiConfig
@@ -66,6 +89,12 @@ async def run_engine(args: argparse.Namespace, *, strategies: bool = True) -> No
         die(f"pmx is already running on {sock}" + (f" (pid {pid})" if pid else "") + "; stop it with `pmx down`")
     kcfg = KalshiConfig.from_env(args.env or cfg.engine.env)
     if getattr(args, "live", False) and cfg.live:
+        if why := crash_loop(config.data_root() / "ledger.sqlite", kcfg.env, int(time.time() * 1000)):
+            from pmx.ops.notify import notify
+
+            notify("pmx", f"not starting live trading: {why}; read the logs (pmx starts again once 5 minutes pass)")
+            print(f"pmx: not starting live trading: {why}", file=sys.stderr)
+            sys.exit(0)  # 0: launchd and systemd leave a job alone that exits cleanly
         _promotion_gate(cfg, kcfg.env, getattr(args, "skip_paper_check", None))
     if getattr(args, "live", False) and kcfg.env == "prod" and not confirmed(cfg, args.confirm):
         die("live trading on prod needs confirmation; type `prod` when asked, or pass --confirm prod")

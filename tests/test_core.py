@@ -88,6 +88,8 @@ def test_tracker_drops_books_on_reset_until_next_snapshot():
     assert t.get("kalshi", "T") is None
     assert t.on_event(BookDelta("kalshi", "T", "bid", 5100, 50, 4)) is None
     assert t.on_event(snap) is not None
-    # an impossible delta invalidates just that book
+    # an impossible delta invalidates just that book, and says so
+    dropped: list = []
+    t.on_drop.append(lambda venue, ticker: dropped.append((venue, ticker)))
     assert t.on_event(BookDelta("kalshi", "T", "ask", 5200, -500, 5)) is None
-    assert t.get("kalshi", "T") is None
+    assert t.get("kalshi", "T") is None and dropped == [("kalshi", "T")]

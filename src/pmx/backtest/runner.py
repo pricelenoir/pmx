@@ -34,7 +34,7 @@ from pmx.engine.clock import SimClock
 from pmx.engine.config import RunConfig
 from pmx.engine.events import LogEvent, Timer
 from pmx.engine.run import Core, code_version
-from pmx.ledger.db import Ledger
+from pmx.ledger.db import Ledger, like_prefix
 
 log = logging.getLogger(__name__)
 
@@ -261,9 +261,10 @@ class Runner:
         by: dict[str, StrategyResult] = {}
         for s in self.cfg.strategies:
             st = self.core.portfolio.stats(f"strategy:{s.id}", "paper")
-            orders = db.execute("SELECT COUNT(*) FROM orders WHERE strategy LIKE ?", (s.id + "/%",)).fetchone()[0]
+            like = like_prefix(s.id + "/")
+            orders = db.execute("SELECT COUNT(*) FROM orders WHERE strategy LIKE ? ESCAPE '\\'", (like,)).fetchone()[0]
             fills = db.execute("SELECT COUNT(*) FROM fills f JOIN orders o ON o.client_order_id = f.client_order_id "
-                               "WHERE o.strategy LIKE ?", (s.id + "/%",)).fetchone()[0]
+                               "WHERE o.strategy LIKE ? ESCAPE '\\'", (like,)).fetchone()[0]
             by[s.id] = StrategyResult(st.equity, st.realized, st.unrealized, st.fees, orders, fills)
         wall = time.perf_counter() - self._t0
         start = self.start.isoformat() if self.start_ms is None else _iso(self.start_ms)

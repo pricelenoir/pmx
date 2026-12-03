@@ -25,6 +25,7 @@ import numpy as np
 
 from pmx.core.units import ONE_DOLLAR
 from pmx.feed.proto import PerfStats
+from pmx.ledger.db import like_prefix
 
 TZ = ZoneInfo("America/New_York")
 RESAMPLES = 2_000
@@ -102,7 +103,7 @@ def load(ledger: Any, *, mode: str, strategy: str | None = None, slot: str | Non
         args.append(slot)
     elif strategy is not None:
         where += " AND o.strategy LIKE ? ESCAPE '\\'"
-        args.append(strategy.replace("%", "\\%").replace("_", "\\_") + "/%")
+        args.append(like_prefix(strategy + "/"))
     rows = db.execute(
         "SELECT COALESCE(o.strategy, ''), f.ticker, f.side, f.price, f.qty, f.fee, f.is_taker, f.ts_ms, m.entity, "
         "m.fair, m.mid, m.phase, m.markout_10s, m.markout_1m, m.markout_5m FROM fills f "
@@ -211,7 +212,7 @@ def _orders(d: Data, db: sqlite3.Connection, env: str, mode: str, strategy: str 
         args.append(slot)
     elif strategy is not None:
         where += " AND strategy LIKE ? ESCAPE '\\'"
-        args.append(strategy.replace("%", "\\%").replace("_", "\\_") + "/%")
+        args.append(like_prefix(strategy + "/"))
     if start_ms is not None:
         where += " AND created_ms >= ?"
         args.append(start_ms)
@@ -342,11 +343,6 @@ def compute(d: Data) -> PerfStats:
         daily=daily, sharpe_day=sharpe, days=len(daily),
         pct_days_positive=round(sum(p > 0 for p in pnls) / len(pnls), 4) if pnls else None,
         brier_model=brier_model, brier_market=brier_market)
-
-
-def strategy_stats(ledger: Any, *, mode: str, strategy: str | None = None, slot: str | None = None,
-                   start_ms: int | None = None, end_ms: int | None = None) -> PerfStats:
-    return compute(load(ledger, mode=mode, strategy=strategy, slot=slot, start_ms=start_ms, end_ms=end_ms))
 
 
 def spearman(xs: list[float], ys: list[float]) -> float | None:

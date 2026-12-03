@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pmx.core.types import Fill, OrderAck, OrderRequest
+from pmx.core.types import Fill, OrderRequest
 from pmx.ledger.db import Ledger
 
 
@@ -39,14 +39,13 @@ def test_settlement_pays_longs_and_shorts(ledger):
     assert pos[("kalshi", "L")].pnl() == 1_400_000  # +$1.40
     assert pos[("kalshi", "S")].pnl() == -1_400_000
     assert ledger.positions("paper") == {}
-    assert ledger.realized_pnl("paper") == 0
 
 
 def test_order_lifecycle(ledger):
     req = OrderRequest("kalshi", "A", "bid", 5600, 1000, strategy="test")
     ledger.record_order(req, "paper", now_ms=1)
     assert ledger.open_orders("paper")[0]["status"] == "pending"
-    ledger.ack_order(OrderAck("kalshi", "oid", req.client_order_id, 400, 600, 2))
+    ledger.set_order_status(req.client_order_id, "open", filled=400, order_id="oid", now_ms=2)
     [o] = ledger.open_orders("paper")
     assert (o["status"], o["order_id"], o["filled"]) == ("open", "oid", 400)
     ledger.set_order_status(req.client_order_id, "canceled")
@@ -90,10 +89,22 @@ def test_envs_never_mix_and_slots_attribute_through_orders(tmp_path):
     assert demo.cancel_open("paper", "restart") == 1 and demo.open_orders("paper") == []
 
 
-def test_pnl_series_realizes_trades_and_settlements_including_a_tie(ledger):
+def test_positions_realize_trades_and_settlements_including_a_tie(ledger):
     ledger.record_fill(_fill("f1", "bid", 4000, 300, ticker="A", fee=1000), "paper")  # long 3 @ 40¢
     ledger.record_fill(_fill("f2", "ask", 4500, 100, ticker="A"), "paper")  # sell 1 @ 45¢: +$0.05
     ledger.record_settlement("kalshi", "A", 5000, "paper", ts_ms=10)  # a tie: the last 2 pay 50¢: +$0.20
-    assert ledger.pnl_series("paper") == [(1, -1000), (1, 49_000), (10, 249_000)]
     [p] = ledger.positions("paper", include_flat=True).values()
     assert (p.qty, p.settled, p.settled_price, p.pnl()) == (0, None, 5000, 249_000)
+
+
+def test_like_prefix_matches_only_the_literal_prefix(ledger):
+    from pmx.ledger.db import like_prefix
+
+    for i, strategy in enumerate(("mm_a/T", "mmxa/T", "a%b\\c/T")):
+        ledger.record_order(OrderRequest("kalshi", "A", "bid", 4000, 100, client_order_id=f"c{i}", strategy=strategy),
+                            "paper", now_ms=1)
+    def match(prefix: str) -> list[str]:
+        sql = "SELECT strategy FROM orders WHERE strategy LIKE ? ESCAPE '\\' ORDER BY strategy"
+        return [r[0] for r in ledger.db.execute(sql, (like_prefix(prefix),))]
+
+    assert match("mm_a/") == ["mm_a/T"] and match("a%b\\c/") == ["a%b\\c/T"]

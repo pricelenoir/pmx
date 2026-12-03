@@ -1,6 +1,7 @@
 """launchd user agents: `pmx record` and `pmx run` restart when they crash and start at login; the backup runs
 daily. `pmx ops install` writes them to `~/Library/LaunchAgents` and loads them — only when you run it;
-`pmx ops uninstall` unloads and removes them. A clean stop (`pmx down`, exit 0) isn't restarted."""
+`pmx ops uninstall` unloads and removes them. A clean stop (`pmx down`, exit 0) isn't restarted. launchd restarts a
+crash without limit, so live `pmx run` refuses to start (exit 0) after 4 quick unclean runs (`cli/run.py`)."""
 
 from __future__ import annotations
 

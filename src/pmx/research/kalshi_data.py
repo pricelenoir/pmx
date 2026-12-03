@@ -26,7 +26,6 @@ from pmx.connectors.kalshi import history
 from pmx.connectors.kalshi.rest import KalshiError, KalshiRest
 from pmx.connectors.kalshi.wire import WireSeries, to_fees
 from pmx.core.fees import KALSHI_DEFAULT_FEES
-from pmx.core.units import ONE_DOLLAR, parse_qty
 
 PERIODS = {"1m": 1, "1h": 60, "1d": 1440}
 LISTING_CAP = 10_000  # the archive's market listing stops here for a series (seen on KXBTCD)
@@ -112,9 +111,8 @@ async def sync_markets(root: Path, rest: KalshiRest, series: str) -> tuple[pl.Da
             "ticker": m.ticker, "event_ticker": m.event_ticker, "series": series, "title": m.title,
             "yes_sub_title": m.yes_sub_title, "open_ms": history.ts_ms(m.open_time),
             "close_ms": history.ts_ms(m.close_time), "expiration_ms": history.ts_ms(m.expected_expiration_time),
-            "result": m.result, "settlement": round(float(m.settlement_value_dollars) * ONE_DOLLAR)
-            if m.settlement_value_dollars else None, "strike_type": m.strike_type, "floor_strike": m.floor_strike,
-            "cap_strike": m.cap_strike, "volume": parse_qty(m.volume_fp) if m.volume_fp else None, "source": source,
+            "result": m.result, "settlement": m.settlement, "strike_type": m.strike_type,
+            "floor_strike": m.floor_strike, "cap_strike": m.cap_strike, "volume": m.volume, "source": source,
         })
     df = pl.DataFrame(rows, schema=MARKET_SCHEMA).sort("close_ms", "ticker")
     out = series_dir(root, series) / "markets.parquet"

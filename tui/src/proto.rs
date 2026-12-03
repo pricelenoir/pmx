@@ -155,7 +155,7 @@ pub struct Slot {
     pub strategy: String,
     pub ticker: String,
     pub mode: String,
-    /// warming | idle | active | halted | error
+    /// warming | idle | active | halted | error | stopped (gone: dropped on arrival)
     pub state: String,
     pub position: i64,
     pub realized: i64,

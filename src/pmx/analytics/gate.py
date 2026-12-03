@@ -12,6 +12,7 @@ from typing import Any
 
 from pmx.analytics.stats import compute, load
 from pmx.analytics.verdict import verdict
+from pmx.ledger.db import like_prefix
 
 DAY_MS = 86_400_000
 
@@ -31,7 +32,7 @@ def paper_record(ledger: Any, strategy: str, params_hash: str, *, min_days: floa
         "SELECT COUNT(*), MIN(f.ts_ms), MAX(f.ts_ms) FROM fills f "
         "JOIN orders o ON o.client_order_id = f.client_order_id "
         "WHERE f.env=? AND f.mode='paper' AND f.params_hash=? AND o.strategy LIKE ? ESCAPE '\\'",
-        (ledger.env, params_hash, strategy.replace("%", "\\%").replace("_", "\\_") + "/%")).fetchone()
+        (ledger.env, params_hash, like_prefix(strategy + "/"))).fetchone()
     fills, first, last = row[0], row[1], row[2]
     if not fills:
         return Check(strategy, False, 0.0, 0, "none", f"no paper trading yet with these params ({params_hash})")

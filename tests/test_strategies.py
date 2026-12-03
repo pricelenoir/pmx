@@ -533,7 +533,7 @@ def test_stop_all_stops_every_slot_and_cancels():
     out = r.router.stop_all(5_000)
     assert all(s.stopped for s in r.router.slots.values())
     assert {i.slot for i in r.router.take_intents() if isinstance(i, CancelAll)} == {"a/" + T1, "a/" + T2}
-    assert [s.state for s in out if isinstance(s, SlotStatus)] == ["idle", "idle"]
+    assert [s.state for s in out if isinstance(s, SlotStatus)] == ["stopped", "stopped"]
     assert r.seen("a/" + T1)[-1] == ("stop",)
 
 
@@ -592,7 +592,7 @@ def test_noop_lives_and_stops_quietly():
     sc.advance(1)
     sc.contract(status="settled")
     assert sc.intents == [kit.CancelAll(), kit.CancelAll()]  # the market closing, then the slot stopping
-    assert sc.slot.stopped and sc.slot.status.state == "idle" and sc.logs == []
+    assert sc.slot.stopped and sc.slot.status.state == "stopped" and sc.logs == []
 
 
 def test_watch_logs_when_model_and_mid_disagree():

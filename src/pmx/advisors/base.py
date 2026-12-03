@@ -171,19 +171,3 @@ def build_advisor(spec: AdvisorSpec, env_for: Callable[[str, Any], AdvisorEnv]) 
     env = env_for(spec.name, params)
     return cls(spec.name, params, env), env
 
-
-def backtest_refusal(cls: type, start: date) -> str | None:
-    """Why `cls` may not run inside a backtest starting `start` (backtests replay recorded advice
-    instead), or None. Only a deterministic advisor — pinned local weights, temperature 0, no network —
-    whose `trained_until` is before the window may: anything else may have seen the outcome. A
-    class declares them as `deterministic = True` and `trained_until = "YYYY-MM-DD"` (the newest data it
-    could have learned from)."""
-    name = getattr(cls, "__name__", repr(cls))
-    if not getattr(cls, "deterministic", False):
-        return f"advisor {name} isn't deterministic: backtests replay its recorded advice only"
-    until = getattr(cls, "trained_until", None)
-    if until is None:
-        return f"advisor {name} declares no trained_until"
-    if start <= date.fromisoformat(until):
-        return f"the backtest starts {start}, not after advisor {name}'s trained_until {until}"
-    return None

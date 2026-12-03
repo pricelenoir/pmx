@@ -4,11 +4,10 @@ import shutil
 from datetime import date
 from pathlib import Path
 
-import numpy as np
 import polars as pl
 import pytest
 
-from pmx.sports.nfl import data, features
+from pmx.sports.nfl import data
 from pmx.sports.nfl.catalog import parse_ticker
 from pmx.sports.nfl.state import GameState
 from pmx.sports.nfl.teams import KALSHI_CODES, TEAMS, canon
@@ -155,27 +154,10 @@ def state_of(row: dict, *, home_receives_2h: bool) -> GameState:
     )
 
 
-def test_features_from_a_live_state_equal_the_training_features_exactly(states):
-    """The key test: the live model sees exactly what training saw for the same facts."""
-    receives = {G1: True, G2: False}
+def test_live_states_count_time_like_the_play_by_play(states):
     rows = [(G1, p) for p in (1, 40, 60, 110, 135, 185, 200, 230, 280, 300, 340, 380)]
     rows += [(G2, p) for p in (35, 80, 400, 440, 460, 480, 520)]
-    priors = np.linspace(-1.2, 1.5, len(rows))
-    for (game, pid), prior in zip(rows, priors, strict=True):
-        frame = states.filter((pl.col("game_id") == game) & (pl.col("play_id") == pid))
-        row = frame.row(0, named=True)
-        s = state_of(row, home_receives_2h=receives[game])
+    for game, pid in rows:
+        row = states.filter((pl.col("game_id") == game) & (pl.col("play_id") == pid)).row(0, named=True)
+        s = state_of(row, home_receives_2h=game == G1)
         assert s.secs_left == row["secs_left"] and s.half_secs_left == row["half_secs_left"], (game, pid)
-        train = features.build(**data.feature_inputs(frame, np.array([prior])))
-        live = features.from_state(s, prior)
-        np.testing.assert_array_equal(live, train, err_msg=f"{game} play {pid}")
-        assert live.shape == (1, len(features.FEATURES))
-
-
-def test_features_hide_down_distance_and_field_without_a_possession():
-    s = gs(period=2, clock_s=30, possession=None, down=2, distance=7, yards_to_endzone=40, home_receives_2h=True)
-    row = dict(zip(features.FEATURES, features.from_state(s, 0.3)[0], strict=True))
-    assert np.isnan(row["down"]) and np.isnan(row["ydstogo"]) and np.isnan(row["yte"])
-    assert row["poss"] == 0 and row["poss_field"] == 0 and row["home_rec_2h"] == 1.0
-    third = dict(zip(features.FEATURES, features.from_state(gs(period=3, home_receives_2h=True), 0.3)[0], strict=True))
-    assert np.isnan(third["home_rec_2h"]) and third["prior_time"] == pytest.approx(0.3 * 0.5)

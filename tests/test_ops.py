@@ -105,6 +105,21 @@ def test_a_failed_cancel_is_retried_until_it_goes(tmp_path, monkeypatch):
     assert v.known["pmx-t1-aaaaaa-1"].status == "canceled" and v.known["pmx-t1-bbbbbb-2"].status == "canceled"
 
 
+def test_orders_left_resting_after_all_tries_mean_the_guard_keeps_going(tmp_path, monkeypatch):
+    from pmx.connectors.kalshi.rest import KalshiError
+
+    v, alerts = _venue(), []
+    v.cancel_errors = [KalshiError(503, "busy")] * 9  # both orders fail all four tries, then once more
+    hb = tmp_path / "pmx.heartbeat"
+    hb.write_text(json.dumps({"pid": _dead_pid(), "instance": "t1"}))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(0))
+    asyncio.run(asyncio.wait_for(_guard(tmp_path, v, alerts).run(asyncio.Event()), 5))
+    assert "couldn't be canceled" in alerts[0] and "Check open orders on Kalshi" in alerts[0], alerts
+    assert alerts[-1].startswith("the live engine died: canceled"), alerts
+    assert v.known["pmx-t1-aaaaaa-1"].status == "canceled" and v.known["pmx-t1-bbbbbb-2"].status == "canceled"
+
+
 def test_guard_files_sit_beside_the_socket():
     sock = Path("data/pmx.sock")
     assert heartbeat_path(sock) == Path("data/pmx.heartbeat") and guard_pidfile(sock) == Path("data/pmx-guard.pid")
@@ -261,3 +276,33 @@ def test_backups_mirror_working_folders(tmp_path):
     assert backup(data, dest, folders=[notes]).folders_copied == 0  # unchanged
     (notes / "AGENDA.md").write_text("ab")
     assert backup(data, dest, folders=[notes]).folders_copied == 1
+
+
+def test_desktop_notifications_keep_non_ascii_text_so_the_script_compiles(tmp_path):
+    import shutil
+
+    from pmx.ops.notify import notification_script
+
+    script = notification_script("pmx — live", 'live fill mm/T: bought 1 @ 42¢ "x" \\ “y”\nz')
+    assert "42¢" in script and "\\u" not in script
+    if shutil.which("osacompile") is None:
+        pytest.skip("macOS only: osacompile checks the AppleScript")
+    r = subprocess.run(["osacompile", "-o", str(tmp_path / "n.scpt"), "-e", script], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_live_doesnt_start_again_after_four_quick_unclean_runs(tmp_path):
+    from pmx.cli.run import crash_loop
+    from pmx.ledger.db import Ledger
+
+    path, now = tmp_path / "ledger.sqlite", 10_000_000
+    led = Ledger(path, env="prod")
+    for i in range(3):
+        led.start_run(f"r{i}", instance="i", started_ms=now - 60_000 * (i + 1), git_sha="", dirty=False,
+                      config_hash="", config_toml="")
+    assert crash_loop(path, "prod", now) is None, "three aren't a loop"
+    led.start_run("r3", instance="i", started_ms=now - 10_000, git_sha="", dirty=False, config_hash="", config_toml="")
+    assert "without stopping cleanly" in crash_loop(path, "prod", now)
+    assert crash_loop(path, "demo", now) is None and crash_loop(path, "prod", now + 300_000) is None
+    led.end_run("r3", now - 5_000)  # one stopped cleanly: not a loop
+    assert crash_loop(path, "prod", now) is None

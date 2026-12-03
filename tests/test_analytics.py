@@ -17,7 +17,7 @@ from build import DAY, ENV, H, _Book, build  # noqa: E402
 
 from pmx.analytics.breakdowns import breakdowns, edge_spearman  # noqa: E402
 from pmx.analytics.publish import PerfPublisher, reports  # noqa: E402
-from pmx.analytics.stats import ReadOnly, bootstrap, compute, load, strategy_stats  # noqa: E402
+from pmx.analytics.stats import ReadOnly, bootstrap, compute, load  # noqa: E402
 from pmx.analytics.verdict import verdict  # noqa: E402
 from pmx.ledger.db import Ledger  # noqa: E402
 
@@ -194,6 +194,6 @@ def test_live_engines_publish_perf_off_the_dispatch_path(led):
 
 
 def test_stats_respect_env_and_ranges(led):
-    assert strategy_stats(led, mode="paper", strategy="win3", start_ms=DAY + 90 * 60_000).episodes == 2
+    assert compute(load(led, mode="paper", strategy="win3", start_ms=DAY + 90 * 60_000)).episodes == 2
     other = ReadOnly(led.db.execute("PRAGMA database_list").fetchone()[2], "demo")
-    assert strategy_stats(other, mode="paper", strategy="win3").fills == 0, "envs never mix"
+    assert compute(load(other, mode="paper", strategy="win3")).fills == 0, "envs never mix"

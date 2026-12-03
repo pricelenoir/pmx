@@ -11,7 +11,7 @@ import pytest
 
 from pmx import plugins
 from pmx.cli import main
-from pmx.core.types import BookSnapshot, Contract
+from pmx.core.types import BookDelta, BookSnapshot, Contract
 from pmx.engine.config import ConfigError, load, plan
 from pmx.engine.run import StartRefused, System, strategy_version
 from pmx.execution.risk import clear_halt, read_halts, write_halt
@@ -257,6 +257,16 @@ async def _portfolio_from(sock: Path):
 
 def _system(data: Path, text: str = RUN, **kw) -> System:
     return System(load(text=text), env="demo", sock=Path("r.sock"), data=data, market=FakeMarket(), **kw)
+
+
+def test_a_book_update_that_doesnt_fit_asks_for_a_re_snapshot_once_a_minute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    s = _system(tmp_path / "data")
+    s.state.apply(BookSnapshot("kalshi", "KXFED-A", ((4_000, 100),), ((4_600, 100),), 1), 1)
+    for ms in (2, 3):
+        s.state.apply(BookSnapshot("kalshi", "KXFED-A", ((4_000, 100),), ((4_600, 100),), ms), ms)
+        s.state.apply(BookDelta("kalshi", "KXFED-A", "bid", 4_000, -500, ms), ms)
+    assert s.state.book("KXFED-A") is None and s.market.resyncs == 1
 
 
 def test_run_trades_paper_halts_from_the_file_and_shuts_down_clean(tmp_path, monkeypatch):

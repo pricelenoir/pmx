@@ -71,6 +71,7 @@ class PortfolioTracker:
         self.state: State | None = None
         self.now_ms = 0
         self._pos: dict[tuple[Mode, str, MarketId], AvgCost] = {}
+        self._by_slot: dict[tuple[Mode, str], dict[MarketId, AvgCost]] = {}  # the same positions, per slot
         self._closed: dict[tuple[Mode, str], list[Micros]] = {}  # (mode, scope) -> [realized, fees] of settled ones
         self._working: dict[str, OrderUpdate] = {}
         self._working_in: dict[tuple[str, str], dict[str, OrderUpdate]] = {}  # (mode, scope) -> its working orders
@@ -85,7 +86,7 @@ class PortfolioTracker:
         self._written: dict[tuple[str, Mode], tuple[Micros, ...]] = {}
         self._next_equity: int | None = None
         self._next_snapshot: int | None = None
-        self._cache: dict[tuple[str, Mode], ScopeStats] = {}
+        self._cache: dict[tuple, Any] = {}  # stats and exposures, per event
 
     # ---- the engine's view ---------------------------------------------------------------------------------
 
@@ -150,9 +151,13 @@ class PortfolioTracker:
 
     def exposures(self, mode: str, strategy: str | None = None) -> list[Exposure]:
         """One row per entity with an open position, most at risk first."""
-        scope = PORTFOLIO if strategy is None else strategy_scope(strategy)
-        rows = [e.row(mode) for e in self._entities(list(self._held(scope, mode)), scope)]  # type: ignore[arg-type]
-        return sorted(rows, key=lambda r: (r.worst_case, r.entity))
+        key = ("exposures", mode, strategy)
+        hit = self._cache.get(key)
+        if hit is None:
+            scope = PORTFOLIO if strategy is None else strategy_scope(strategy)
+            rows = [e.row(mode) for e in self._entities(list(self._held(scope, mode)), scope)]  # type: ignore[arg-type]
+            hit = self._cache[key] = sorted(rows, key=lambda r: (r.worst_case, r.entity))
+        return hit
 
     def position(self, slot: str) -> Qty:
         return sum(p.qty for (_, s, _), p in self._pos.items() if s == slot)
@@ -218,7 +223,7 @@ class PortfolioTracker:
     def _book(self, mode: Mode, slot: str, mid: MarketId, side: str, qty: Qty, price: Price, fee: Micros) -> None:
         p = self._pos.get((mode, slot, mid))
         if p is None:
-            p = self._pos[(mode, slot, mid)] = AvgCost(mode)
+            p = self._pos[(mode, slot, mid)] = self._by_slot.setdefault((mode, slot), {})[mid] = AvgCost(mode)
         p.fill(qty if side == "bid" else -qty, price, fee)
 
     def _contract(self, c: Contract) -> None:
@@ -243,6 +248,10 @@ class PortfolioTracker:
         for key, p in done:
             del self._pos[key]
             slot = key[1]
+            held = self._by_slot[(mode, slot)]
+            del held[mid]
+            if not held:
+                del self._by_slot[(mode, slot)]
             for scope in (PORTFOLIO, strategy_scope(slot.split("/", 1)[0]), slot_scope(slot)):
                 tot = self._closed.setdefault((mode, scope), [0, 0])
                 tot[0] += p.realized
@@ -252,8 +261,8 @@ class PortfolioTracker:
         self._roll(now_ms)
         if self._next_equity is None or now_ms >= self._next_equity:
             self._next_equity = now_ms + self.equity_every_ms
-            for mode in self._modes():
-                self._write_equity(now_ms, self._scopes(mode), mode)
+            for mode in self._modes():  # slots' rows come with their fills and settlements, or the table grows ~1M/day
+                self._write_equity(now_ms, [PORTFOLIO, *(strategy_scope(s) for s in self._strategies(mode))], mode)
         if self._next_snapshot is None or now_ms >= self._next_snapshot:
             self._next_snapshot = now_ms + self.snapshot_every_ms
             out.append(self.snapshot(now_ms))
@@ -298,6 +307,10 @@ class PortfolioTracker:
     def _held(self, scope: str, mode: str, pos: Mapping[tuple[Mode, str, MarketId], AvgCost] | None = None
               ) -> Iterator[_Held]:
         kind, _, name = scope.partition(":")
+        if kind == "slot" and pos is None:
+            for mid, p in self._by_slot.get((mode, name), {}).items():  # type: ignore[arg-type]
+                yield name, mid, p
+            return
         prefix = name + "/"
         for (m, slot, mid), p in (self._pos if pos is None else pos).items():
             if m != mode or (kind == "slot" and slot != name) or (kind == "strategy" and not slot.startswith(prefix)):
@@ -357,9 +370,15 @@ class PortfolioTracker:
         for o in self._working_in.get((mode, scope), {}).values():
             q = sides.setdefault(o.ticker, [0, 0])
             q[0 if o.side == "bid" else 1] += o.qty - o.filled
+        if not sides:
+            return 0
+        held: dict[MarketId, Qty] = {}
+        for _, t, p in self._held(scope, mode, pos):
+            if t in sides:
+                held[t] = held.get(t, 0) + p.qty
         total = 0
         for mid, (bids, asks) in sides.items():
-            q = sum(p.qty for _, t, p in self._held(scope, mode, pos) if t == mid)
+            q = held.get(mid, 0)
             mark, _ = self._mark(mid)
             base = _capital(q, mark)
             total += max(0, max(_capital(q + bids, mark), _capital(q - asks, mark)) - base)

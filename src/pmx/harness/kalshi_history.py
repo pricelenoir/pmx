@@ -17,7 +17,7 @@ import polars as pl
 
 from pmx.connectors.kalshi import history
 from pmx.connectors.kalshi.rest import KalshiRest
-from pmx.core.units import ONE_DOLLAR, parse_qty
+from pmx.core.units import ONE_DOLLAR
 from pmx.sports.nfl import data as nfl_data
 from pmx.sports.nfl.catalog import SERIES, parse_ticker
 
@@ -41,9 +41,7 @@ async def sync_markets(root: Path, rest: KalshiRest, series: str = SERIES) -> pl
         rows.append({"ticker": m.ticker, "event_ticker": m.event_ticker, "team": c.team if c else None,
                      "result": m.result, "close_ms": history.ts_ms(m.close_time),
                      "expected_expiration_ms": history.ts_ms(m.expected_expiration_time),
-                     "volume": parse_qty(m.volume_fp) if m.volume_fp else None,
-                     "settlement": round(float(m.settlement_value_dollars) * ONE_DOLLAR)
-                     if m.settlement_value_dollars else None, "source": source})
+                     "volume": m.volume, "settlement": m.settlement, "source": source})
     df = pl.DataFrame(rows, schema={"ticker": pl.Utf8, "event_ticker": pl.Utf8, "team": pl.Utf8, "result": pl.Utf8,
                                     "close_ms": pl.Int64, "expected_expiration_ms": pl.Int64, "volume": pl.Int64,
                                     "settlement": pl.Int64, "source": pl.Utf8})

@@ -26,7 +26,7 @@ from pmx.recorder.rawlog import (
     register_event_type,
     sources,
 )
-from pmx.recorder.replay import replay, replay_merged
+from pmx.recorder.replay import replay
 from pmx.recorder.sink import RecordingSink, looks_secret
 from pmx.sources.base import SourceSpec, build_source
 
@@ -141,9 +141,9 @@ def test_e_records_round_trip_engine_and_domain_events(tmp_path):
     clocks = Clocks()
     sink = sink_with(tmp_path, clocks)
     advice = Advice("news", "T-1", 0.6, "buy", 0.8, 9_000, "why", 1_000)
-    sink.record_event("advisors", advice)
+    sink.record("advisors", "e", encode_event(advice))
     clocks.tick(1)
-    sink.record_event("advisors", Prior("nfl:x", 0.25))
+    sink.record("advisors", "e", encode_event(Prior("nfl:x", 0.25)))
     sink.close()
     events = [ev for _, ev in replay(tmp_path, "advisors", KalshiDecoder())]
     assert events == [advice, Prior("nfl:x", 0.25)]
@@ -156,21 +156,6 @@ def test_e_records_round_trip_engine_and_domain_events(tmp_path):
 
     with pytest.raises(ValueError, match="isn't a registered event type"):
         encode_event(Unregistered(1))
-
-
-def test_replay_merges_sources_by_receive_time(tmp_path):
-    k = RawLogWriter(tmp_path, "kalshi")
-    k.write(Frame(T0 + 10, snapshot("A", [["0.4000", "1.00"]], [], seq=1)))
-    k.write(Frame(T0 + 30, delta("A", "0.4000", "1.00", "yes", seq=2)))
-    k.close()
-    a = RawLogWriter(tmp_path, "advisors")
-    a.write_line(T0 + 20, "e", encode_event(Advice("x", "A", 0.5, None, 1.0, 9, "", 0)))
-    a.write_line(T0 + 30, "e", encode_event(Advice("x", "A", 0.6, None, 1.0, 9, "", 0)))
-    a.close()
-    merged = [(ns - T0, src, type(ev).__name__) for ns, src, ev in
-              replay_merged(tmp_path, {"kalshi": KalshiDecoder(), "advisors": None})]
-    assert merged == [(10, "kalshi", "BookSnapshot"), (20, "advisors", "Advice"), (30, "kalshi", "BookDelta"),
-                      (30, "advisors", "Advice")]
 
 
 def test_credentials_are_never_recorded(tmp_path):

@@ -40,17 +40,14 @@ def limit_usage(t: PortfolioTracker, mode: str) -> list[LimitUsage]:
 
 def _usage(t: PortfolioTracker, scope: str, prefix: str, mode: str, lim: RiskLimits) -> list[LimitUsage]:
     s = t.stats(scope, mode)
-    in_scope = (lambda slot: True) if not prefix else (
-        (lambda slot: slot == prefix) if "/" in prefix else (lambda slot: slot.startswith(prefix + "/")))
     used: dict[str, int] = {}
     if lim.max_position is not None:
         by_market: dict[str, int] = {}
-        for (m, slot, mid), p in t._pos.items():
-            if m == mode and in_scope(slot):
-                by_market[mid] = by_market.get(mid, 0) + p.qty
+        for _, mid, p in t._held(scope, mode):
+            by_market[mid] = by_market.get(mid, 0) + p.qty
         used["max_position"] = max((abs(q) for q in by_market.values()), default=0)
     if lim.max_open_orders is not None:
-        used["max_open_orders"] = sum(1 for o in t._working.values() if o.mode == mode and in_scope(o.slot))
+        used["max_open_orders"] = len(t._working_in.get((mode, scope), {}))
     if lim.max_loss is not None:
         used["max_loss"] = max(0, -s.today)
     if lim.max_capital_at_risk is not None:

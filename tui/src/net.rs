@@ -15,6 +15,8 @@ pub enum NetEvent {
     Up,
     Down(String),
     Msg(Msg),
+    /// A line that didn't parse: skipped, not a reason to reconnect (the resent state would hold it again).
+    Bad(String),
 }
 
 pub async fn run(path: PathBuf, tx: Sender<NetEvent>) {
@@ -33,7 +35,11 @@ pub async fn run(path: PathBuf, tx: Sender<NetEvent>) {
                                     return;
                                 }
                             }
-                            Err(e) => break format!("bad message: {e}"),
+                            Err(e) => {
+                                if tx.send(NetEvent::Bad(e.to_string())).await.is_err() {
+                                    return;
+                                }
+                            }
                         },
                         Ok(None) => break "server closed".to_string(),
                         Err(e) => break e.to_string(),
@@ -46,5 +52,31 @@ pub async fn run(path: PathBuf, tx: Sender<NetEvent>) {
             return;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn a_bad_line_is_skipped_not_a_reconnect() {
+        let path = std::env::temp_dir().join(format!("pmx-net-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(run(path.clone(), tx));
+        let (mut conn, _) = listener.accept().await.unwrap();
+        conn.write_all(
+            b"{\"t\":\"forecast\",\"model\":\"m\",\"ticker\":\"T\",\"p\":null,\"ts_ms\":1,\"data_ts_ms\":1}\n",
+        )
+        .await
+        .unwrap();
+        conn.write_all(b"{\"t\":\"synced\"}\n").await.unwrap();
+        assert!(matches!(rx.recv().await, Some(NetEvent::Up)));
+        assert!(matches!(rx.recv().await, Some(NetEvent::Bad(_))));
+        assert!(matches!(rx.recv().await, Some(NetEvent::Msg(_))), "the connection carried on");
+        let _ = std::fs::remove_file(&path);
     }
 }

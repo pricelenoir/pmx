@@ -37,6 +37,14 @@ class HistMarket(msgspec.Struct):
     cap_strike: float | None = None
     title: str = ""
 
+    @property
+    def settlement(self) -> Price | None:
+        return _p(self.settlement_value_dollars)
+
+    @property
+    def volume(self) -> Qty | None:
+        return _q(self.volume_fp)
+
 
 class _MarketsPage(msgspec.Struct):
     markets: list[HistMarket]

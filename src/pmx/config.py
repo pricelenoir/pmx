@@ -31,7 +31,7 @@ def socket_path() -> Path:
 
 
 class RecorderSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    keep_days: int = 30  # raw logs older than this go once compacted
+    keep_days: int = 3650  # raw logs older than this go once compacted (which keeps only top of book: not backtestable)
 
 
 def _recorder_toml(path: Path | None) -> dict:

@@ -104,8 +104,8 @@ config/strategies.toml is what `pmx run` runs (engine/config.py validates it, en
 config/recorder.toml is `pmx record`'s.
 tui/ — Rust/ratatui: proto, feed (server state), book, app (UI state + keys), ui (frame),
 charts, views/ (markets, portfolio, strategies, slots, log), net (socket client).
-models/ (base, runtime: loop/process/backtest latency, market_mid, espn_wp; nfl_wp research) ·
-sports/nfl/ (domain: teams, catalog, state, features, data, espn, linker, outcomes) · harness/ (metrics, holdout eval) ·
+models/ (base, runtime: loop/process/backtest latency, market_mid, espn_wp) ·
+sports/nfl/ (domain: teams, catalog, state, data, espn, linker, outcomes) · harness/ (metrics, kalshi_history) ·
 research/ (kalshi_data, windows, catalog, panel + asof, costs, evaluate, spec, workspace, runner, report, templates/).
 `research/` at the repo root is the private, git-ignored workspace (hypotheses, specs, results): never copy it into
 the repo; its own CLAUDE.md has the rules.

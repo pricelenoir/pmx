@@ -83,6 +83,19 @@ def test_the_opposite_side_reaching_our_price_fills_us_in_full():
     assert paper.resting == {}
 
 
+def test_reaching_our_price_fills_only_the_size_that_got_there():
+    st = market()
+    paper = PaperBroker()
+    paper.place_now(order("bid", 4_100, 10_000, post_only=True), "s/" + T, st, 0)
+    up = BookDelta("kalshi", T, "ask", 4_100, 100, 1)  # one contract offered at our price
+    st.apply(up, 1)
+    out = paper.on_event(up, st, 1)
+    assert [f[1] for f in fills(out)] == [100] and updates(out)[-1][:2] == ("open", 100)
+    other = BookDelta("kalshi", T, "bid", 3_900, 100, 2)
+    st.apply(other, 2)
+    assert fills(paper.on_event(other, st, 2)) == [], "the size it took stays taken"
+
+
 def test_post_only_crossing_is_rejected_a_plain_limit_takes_then_rests():
     st = market(asks=((4_200, 200),))
     paper = PaperBroker()

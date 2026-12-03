@@ -99,13 +99,13 @@ class Guard:
             return False
 
     async def cancel_all(self) -> int:
-        """Cancel every resting order of this instance; returns how many went."""
+        """Cancel every resting order of this instance; returns how many went. Raises if any is left resting."""
         resting = [o for o in await self.venue.orders(status="resting") if o.client_order_id.startswith(self.prefix)]
         results = await asyncio.gather(*(self._cancel(o) for o in resting))
         n = sum(results)
         self.canceled += n
         if n < len(resting):
-            log.error("guard: %d of %d resting orders couldn't be canceled", len(resting) - n, len(resting))
+            raise RuntimeError(f"{len(resting) - n} of {len(resting)} resting orders couldn't be canceled")
         return n
 
     async def _cancel(self, o: Any) -> bool:
@@ -152,5 +152,5 @@ class Guard:
                     if state == "dead":
                         self.heartbeat.unlink(missing_ok=True)
                         return
-            if await sleep_or_stop(stop, self.every_s if not failed else 5.0):
+            if await sleep_or_stop(stop, self.every_s * (5 if failed else 1)):
                 return

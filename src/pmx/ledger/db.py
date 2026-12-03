@@ -21,8 +21,7 @@ from typing import Literal
 
 import msgspec
 
-from pmx.core.position import AvgCost
-from pmx.core.types import Fill, OrderAck, OrderRequest
+from pmx.core.types import Fill, OrderRequest
 from pmx.core.units import ONE_DOLLAR, Micros, Price, Qty
 
 type Mode = Literal["paper", "live"]
@@ -170,6 +169,11 @@ class Position(msgspec.Struct):
         return self.cash - self.fees + (self.qty * mark if self.qty else 0)
 
 
+def like_prefix(prefix: str) -> str:
+    """A `LIKE ? ESCAPE '\\'` pattern for "starts with `prefix`" (`_` and `%` match only themselves)."""
+    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 class Ledger:
     def __init__(self, path: Path | str, *, env: str = "", durable: bool = False) -> None:
         """`env` tags every row written and filters every read (demo and prod never mix). `durable`
@@ -208,13 +212,6 @@ class Ledger:
              a.params_hash),
         )
 
-    def ack_order(self, ack: OrderAck) -> None:
-        status = "filled" if ack.remaining == 0 and ack.filled else ("open" if ack.remaining else "canceled")
-        self.db.execute(
-            "UPDATE orders SET order_id=?, status=?, filled=?, updated_ms=? WHERE client_order_id=?",
-            (ack.order_id, status, ack.filled, ack.ts_ms, ack.client_order_id),
-        )
-
     def set_order_status(self, client_order_id: str, status: OrderStatus, error: str | None = None, *,
                          filled: Qty | None = None, order_id: str | None = None, now_ms: int | None = None) -> None:
         self.db.execute(
@@ -247,7 +244,7 @@ class Ledger:
         """The highest sequence among client order ids `<prefix><hex seq>` (any env, mode, or run); 0 if none."""
         n = 0
         for (cid,) in self.db.execute("SELECT client_order_id FROM orders WHERE client_order_id LIKE ? ESCAPE '\\'",
-                                      (prefix.replace("%", "\\%").replace("_", "\\_") + "%",)):
+                                      (like_prefix(prefix),)):
             try:
                 n = max(n, int(cid[len(prefix):].rsplit("-", 1)[-1], 16))
             except ValueError:
@@ -399,36 +396,4 @@ class Ledger:
                     p.settled = "yes" if price == ONE_DOLLAR else "no" if price == 0 else None
         if not include_flat:
             out = {k: p for k, p in out.items() if p.qty}
-        return out
-
-    def realized_pnl(self, mode: Mode) -> Micros:
-        """PnL of flat and settled positions only."""
-        return sum(p.pnl() for p in self.positions(mode, include_flat=True).values() if p.qty == 0)
-
-    def pnl_series(self, mode: Mode, slot: str | None = None) -> list[tuple[int, Micros]]:
-        """(ts_ms, cumulative realized PnL net of fees) after every fill and settlement — average cost per
-        slot and market, the same arithmetic the order manager uses."""
-        books: dict[tuple[str, str, str], AvgCost] = {}
-        events: list[tuple[int, int, tuple, object]] = []
-        for i, (s, f) in enumerate(self.fills(mode, slot)):
-            events.append((f.ts_ms, i, (s, f.venue, f.ticker), f))
-        settlements = self.settlements(mode)
-        out: list[tuple[int, Micros]] = []
-        total = 0
-        done: set[tuple[str, str]] = set()
-        for ts, _, key, f in sorted(events, key=lambda e: (e[0], e[1])):
-            for (venue, ticker), (price, sts) in settlements.items():  # settlements strictly before this fill
-                if (venue, ticker) not in done and sts < ts:
-                    done.add((venue, ticker))
-                    total += sum(b.settle(price) for k, b in books.items() if k[1:] == (venue, ticker))
-                    out.append((sts, total))
-            b = books.setdefault(key, AvgCost(mode))
-            before = b.realized - b.fees
-            b.fill(f.qty if f.side == "bid" else -f.qty, f.price, f.fee)
-            total += b.realized - b.fees - before
-            out.append((ts, total))
-        for (venue, ticker), (price, sts) in sorted(settlements.items(), key=lambda kv: kv[1][1]):
-            if (venue, ticker) not in done and any(k[1:] == (venue, ticker) for k in books):
-                total += sum(b.settle(price) for k, b in books.items() if k[1:] == (venue, ticker))
-                out.append((sts, total))
         return out

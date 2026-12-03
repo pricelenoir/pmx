@@ -220,7 +220,12 @@ class OrderManager:
         r, coids, error = ev.request, [], ""
         if type(r) is protocol.Order:
             mid = market_id(r.venue, r.ticker)
-            if r.mode == "live" and "live" not in self.brokers:
+            c = state.contracts.get(mid)
+            if r.qty <= 0:
+                error = "quantity must be positive"
+            elif c is not None and not c.grid.is_valid(r.price):
+                error = f"{cents(r.price)} isn't a price {r.ticker} trades at (between 0 and $1, on its price steps)"
+            elif r.mode == "live" and "live" not in self.brokers:
                 error = "live orders need the engine started with `pmx run --live`"
             elif r.mode == "live" and not r.confirmed:
                 error = "a live manual order must be confirmed"
@@ -484,13 +489,15 @@ class OrderManager:
         """One market's collateral: $1 per short contract held, plus what its resting orders tie up."""
         held = sum(p.qty for (m, _), p in self._pos_on.get(mid, {}).items() if m == mode)
         out = -held * ONE_DOLLAR if held < 0 else 0
+        cover = max(0, held)  # a long covers its market's asks once, not each of them
         for o in self._on.get(mid, {}).values():
             if o.mode != mode:
                 continue
             if o.req.side == "bid":
                 out += o.req.price * o.remaining
             else:
-                out += (ONE_DOLLAR - o.req.price) * max(0, o.remaining - max(0, held))
+                out += (ONE_DOLLAR - o.req.price) * max(0, o.remaining - cover)
+                cover = max(0, cover - o.remaining)
         return out
 
     # ---- helpers ------------------------------------------------------------------------------------------

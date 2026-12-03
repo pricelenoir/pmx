@@ -36,7 +36,7 @@
 |---|---|---|---|
 | **Source** | Brings data in (Kalshi books, ESPN games, weather obs…), stamps arrival time, records raw | a class with `async run(sink, stop)` | `@source("espn_nfl")` |
 | **Linker** | Says which outside entity a Kalshi market is about (`KXNFLGAME-…-HOU` → NFL game `2026-10-18 HOU@JAX`) | a function `entity(contract) -> str \| None` | `@linker("nfl_game")` |
-| **Model** | Turns events into `Forecast(model, ticker, p)` for linked markets | a class with `on_event(ev, state, now) -> list[Event]` | `@model("nfl_wp")` |
+| **Model** | Turns events into `Forecast(model, ticker, p)` for linked markets | a class with `on_event(ev, state, now) -> list[Event]` | `@model("espn_wp")` |
 | **Strategy** | Decides orders for **one market** (or one group of related markets) from its book, forecasts, linked data, declared inputs, advice, position | a class with `on_event(ev, m: MarketContext)` | `@strategy("edge_taker")` |
 | **Advisor** | Slow or non-deterministic reasoning — an AI agent, an external model service — running **outside** the engine loop and sending `Advice` in; never places orders | a class with `async run(view, sink, stop)` | `@advisor("llm_news")` |
 
@@ -424,8 +424,8 @@ src/pmx/
   lifecycle.py    pidfile, background start/stop for `pmx up` / `pmx down`
   engine/         events, clock, state, engine (+ Tap), slots (Router), config (RunConfig), run (Core, System)
   sources/        base (protocols, SourceSpec, build_source) · kalshi (kalshi_market, kalshi_account) · timer · espn_nfl
-  sports/nfl/     the NFL domain: teams, catalog, state (GameState), features, data, espn, linker, outcomes, testing
-  models/         base, runtime (loop / process / backtest latency), market_mid, espn_wp, nfl_wp (training)
+  sports/nfl/     the NFL domain: teams, catalog, state (GameState), data, espn, linker, outcomes, testing
+  models/         base, runtime (loop / process / backtest latency), market_mid, espn_wp
   strategies/     base (Strategy, contexts, intents) · reference/ (noop, watch, scripted)
   execution/      risk, orders (OrderManager), scheduler, paper, live (LiveBroker), broker, algos (target positions)
   advisors/       base (Advisor, StateView, AdvisorEnv), view (FeedView), worker · reference/ (scripted_advice)
@@ -439,7 +439,7 @@ src/pmx/
   ops/            guard, health, alerts, notify (desktop + webhook), awake, backup, doctor, launchd, systemd
   testing/        the scenario kit for strategy tests
   bench/          load benchmarks: feed, core, engine, soak, viewer
-  harness/        model evaluation: metrics, nfl_eval, kalshi_history
+  harness/        model evaluation: metrics, kalshi_history
   research/       experiments: kalshi_data (any series), windows, catalog, panel (+ asof), costs, evaluate,
                   spec, workspace (lifecycle, trials), runner, report, templates/ (docs/RESEARCH.md)
   cli/            one module per command area
@@ -542,7 +542,7 @@ class SlotStatus(msgspec.Struct, frozen=True):  # published for the TUI, throttl
     strategy: str
     ticker: str
     mode: Literal["paper", "live"]
-    state: Literal["warming", "idle", "active", "halted", "error"]
+    state: Literal["warming", "idle", "active", "halted", "error", "stopped"]  # stopped: gone, viewers drop it
     position: Qty
     realized: Micros
     unrealized: Micros
@@ -769,7 +769,7 @@ must reproduce (`{"type": <name>, "event": …}`; domain types register with
 `rawlog.register_event_type`). The sink refuses payloads that look like credentials
 (`sink.looks_secret`, also used by the redaction test) and writes `sleep_gap` to every log when the
 wall clock jumps more than 5 s past the monotonic clock. `replay(root, source, decoder)` replays one
-source; `replay_merged(root, {source: decoder | None})` merges sources by receive time.
+source; the backtest runner merges sources by receive time.
 
 ### Engine state — `engine/state.py`
 
@@ -1107,7 +1107,6 @@ takes more than a millisecond or can't be replayed — lives outside the engine 
 class Advisor(Protocol):                        # @advisor("kind"), built as cls(name, params, env)
     name: str                                   # instance name from config
     async def run(self, view: StateView, sink: AdviceSink, stop: asyncio.Event) -> None
-    # backtestable only with: deterministic = True; trained_until = "YYYY-MM-DD"   (backtest_refusal)
 
 class StateView(Protocol):                      # read-only, eventually consistent, may lag the engine
     def book(self, ticker: str) -> OrderBook | None
@@ -1126,7 +1125,7 @@ class AdvisorEnv:                               # what the worker hands an advis
     def charge(self, cost: str | Micros)        # report a call's cost; past max_cost_per_day: paused to the next day
     def now_ms(self) -> int; log; note(level, text)    # engine time (wall live, the engine clock in a backtest)
 class AdvisorSpec(Struct): name; kind; params: dict = {}             # one [[advisor]]
-def build_advisor(spec, env_for) -> (advisor, env); def backtest_refusal(cls, start: date) -> str | None
+def build_advisor(spec, env_for) -> (advisor, env)
 
 # advisors/worker.py
 class AdvisorRunner(specs, view, out)           # each advisor its own task; raises → logged, restarted (1 s doubling
@@ -1156,10 +1155,7 @@ class AdvisorLink(specs, sink, feed: Path, *, clock)   # the engine side; `sink`
   `direction`, and `confidence` — never instructions the engine follows.
 - **Backtests replay recorded advice only.** Running a hosted LLM over historical events isn't
   a valid backtest — its training data may contain the outcome, and its weights change — so
-  hosted advisors are judged on forward paper trading. A
-  *local* model with pinned weights, temperature 0, and a declared `trained_until` may run
-  in backtests on events after that date only (`deterministic = true`); the backtest refuses
-  earlier windows.
+  advisors are judged on forward paper trading; the backtest never runs them.
 - **You can be an advisor too.** `pmx advise TICKER --p 0.62 --expires 30m` sends
   `Advice(advisor="manual", …)`: you set the fair, a strategy listing `"manual"` executes it.
 - Advisor workers run at lower OS priority than the engine; a local LLM must not starve it.
@@ -1215,8 +1211,8 @@ Exact definitions (all integer micros; `q` signed YES qty, prices in `Price`). M
 - **Working exposure** = extra capital at risk if the working orders in scope filled: per market, whichever of
   all its bids or all its asks filling would add more. Risk's `max_capital_at_risk` counts it (working orders
   included).
-- **Ledger** (`equity`, `fill_meta`): an equity row per scope and mode every 10 s of engine time when it changed,
-  and for the fill's slot, strategy, and portfolio on every fill. A `fill_meta` row per fill: slot, entity, the
+- **Ledger** (`equity`, `fill_meta`): an equity row for the portfolio and each strategy every 10 s of engine time
+  when it changed, and for the fill's slot, strategy, and portfolio on every fill (and each slot's on settlement). A `fill_meta` row per fill: slot, entity, the
   slot's model and its forecast's `version`, fair, mid, spread, the entity state's `phase` (a domain attribute;
   NFL: pre / Q1–Q4 / half / OT / final); markouts = signed qty × (mid − fill price) at +10 s / +1 m / +5 m of
   engine time, filled in as that time passes (identical in backtests).
@@ -1411,7 +1407,7 @@ def sources_for(cfg, root, start, end, *, only=None) -> [RawLogSource]   # kalsh
 ```python
 # analytics/stats.py — any ledger with .db and .env (Ledger, or ReadOnly(path, env) beside a running engine)
 def load(ledger, *, mode, strategy=None, slot=None, start_ms=None, end_ms=None) -> Data   # episodes, totals, equity
-def compute(data: Data) -> PerfStats          # strategy_stats(...) = compute(load(...))
+def compute(data: Data) -> PerfStats
 def bootstrap(episodes) -> (pnl_ci, cpc_ci, p_nonpositive) | None   # entities resampled, 2,000×, seeded
 # analytics/breakdowns.py, verdict.py, publish.py
 def breakdowns(data: Data) -> dict[str, list[BucketRow]]   # market, series, entity, phase, edge, day
@@ -1428,7 +1424,7 @@ per-day Sharpe (not annualized) with the day count, Brier of fair-at-entry vs ma
 ### Ledger tables
 
 ```sql
-equity(ts_ms, mode, env, scope, equity, realized, unrealized, fees, capital_at_risk)   -- 10 s + fills
+equity(ts_ms, mode, env, scope, equity, realized, unrealized, fees, capital_at_risk)   -- 10 s (portfolio, strategies) + fills
 fill_meta(venue, mode, env, fill_id, ts_ms, slot, entity, model, model_version, fair, mid, spread, phase,
           markout_10s, markout_1m, markout_5m)                                    -- markouts filled later
 runs(run_id, env, instance, started_ms, ended_ms, git_sha, dirty, config_hash, config_toml)   -- per `pmx run`
@@ -1536,11 +1532,6 @@ kind = "espn_wp"                    # pass-through of ESPN's win probability
 [[model]]
 name = "mid"                        # a second model running alongside, for comparison
 kind = "market_mid"
-
-# [[model]]                         # a trained model (needs its artifact)
-# name = "wp"
-# kind = "nfl_wp"
-# params = { artifact = "data/models/nfl_wp.pkl" }
 
 [manual]                            # limits for orders placed by hand (`pmx order`)
 risk = { max_position = "20", max_order_qty = "10", max_loss = "10.00" }

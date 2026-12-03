@@ -342,10 +342,8 @@ risk = { max_position = "10", max_loss = "10.00" }
   only `p`, `direction`, `confidence`, and a ≤ 200-character rationale; the engine drops anything
   malformed, and strategies decide under the same risk limits as everything else.
 - **Time.** Use `env.now_ms()`, not `time.time()`: in a backtest it's the engine's clock.
-- **Backtests** replay recorded advice. Running an advisor inside one is refused unless the class
-  declares `deterministic = True` (pinned local weights, temperature 0, no network) and a
-  `trained_until` before the window — a hosted LLM may have seen the outcome. Judge advisors on
-  forward paper trading.
+- **Backtests** replay recorded advice and never run an advisor (a hosted LLM may have seen the
+  outcome). Judge advisors on forward paper trading.
 - **Test it** with `AdvisorRunner` and a `FeedView` you fill by hand (see `tests/test_advisors.py`);
   the reference `scripted_advice` sends advice on a schedule for system tests.
 

@@ -136,12 +136,17 @@ fn draw_cum(f: &mut Frame, app: &App, th: &Theme, area: Rect, sid: &str, mode: &
         .map(|fl| (fl.ts_ms, fl.side))
         .collect();
     let scope = format!("strategy:{sid}");
-    let curves = [Curve { name: "PnL".into(), style: th.accent, points: app.feed.equity_for(&scope, mode) }];
+    let start = app.range.start_ms(fmt::midnight(now_ms));
+    // The series is PnL since the strategy began; start it at 0 at the range's start so it
+    // shows PnL in the range, like the net beside it.
+    let pts = app.feed.equity_for(&scope, mode);
+    let base = pts[..pts.partition_point(|p| p.0 <= start)].last().map_or(0, |p| p.1);
+    let rebased: Vec<_> = pts.iter().map(|&(t, e, d)| (t, e - base, d)).collect();
+    let curves = [Curve { name: "PnL".into(), style: th.accent, points: &rebased }];
     let title = Line::from(vec![
         Span::styled(" Cumulative PnL ", th.title),
         Span::styled(format!("{} · ▲ buy ▼ sell ", app.range.name()), th.muted),
     ]);
-    let start = app.range.start_ms(fmt::midnight(now_ms));
     draw_equity(f, area, th, panel(title, th), &curves, &fills, (start, now_ms));
 }
 

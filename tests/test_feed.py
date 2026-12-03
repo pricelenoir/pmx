@@ -488,6 +488,29 @@ def test_link_snapshot_is_whole_and_resyncs_after_drops():
     asyncio.run(run())
 
 
+def test_link_snapshots_leave_out_stopped_slots():
+    from pmx.feed.server import Decoder, EngineLink
+
+    async def run():
+        link = EngineLink(Path("x.sock"), proto.Hello("kalshi", "prod", "engine"), clock=lambda: 9)
+        status = SlotStatus("s/T-1", "s", "T-1", "paper", "active", 0, 0, 0, 0, 0, "", 1)
+        await link.deliver([(1, status), (2, msgspec.structs.replace(status, state="stopped", ts_ms=2))])
+        w = _Writer()
+        link._resync(w)
+        assert [type(e).__name__ for _, e in Decoder().decode(w.frames[-1][4:])[2]] == ["Hello"]
+
+    asyncio.run(run())
+
+
+def test_the_hub_forgets_a_stopped_slot_and_its_position():
+    hub = FeedHub(proto.Hello("kalshi", "prod", "engine"))
+    slot = proto.SlotMsg("s/T-1", "s", "T-1", "paper", "active", 300, 0, 0, 0, 0, "", 1)
+    hub.set_slot(slot)
+    assert hub.positions == {"T-1": {"paper": 300}} and hub.traded("T-1")
+    assert hub.set_slot(msgspec.structs.replace(slot, state="stopped", ts_ms=2), send=False) == "T-1"
+    assert hub.slots == {} and hub.positions == {} and not hub.traded("T-1")
+
+
 def test_link_a_snapshot_larger_than_high_water_does_not_count_as_behind():
     from pmx.feed.server import EngineLink
 

@@ -296,7 +296,8 @@ fn draw_allocation(f: &mut Frame, app: &App, th: &Theme, area: Rect, modes: &[&s
             .filter(|sl| sl.strategy == *id && sl.mode == s.mode)
             .map(|sl| sl.state.as_str())
             .collect();
-        let state = ["error", "halted", "active", "idle"].into_iter().find(|st| states.contains(st)).unwrap_or("-");
+        let state =
+            ["error", "halted", "active", "warming", "idle"].into_iter().find(|st| states.contains(st)).unwrap_or("-");
         Row::new([
             cell(id.to_string(), th.strong, false),
             Cell::from(Line::from(mode_badge(&s.mode, th))),

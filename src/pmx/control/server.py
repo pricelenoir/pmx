@@ -142,7 +142,8 @@ class ControlServer:
             else:
                 await asyncio.sleep(0)  # the rest of the command's dispatch chain
         except TimeoutError:
-            return protocol.Response(False, "the engine didn't answer within 10 s")
+            return protocol.Response(False, "the engine didn't answer within 10 s; the request may still go through: "
+                                            "check `pmx status` before sending it again")
         finally:
             del self._pending[ref]
             for c in p.coids:

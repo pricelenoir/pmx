@@ -19,7 +19,7 @@ import msgspec
 from pmx.connectors.base import StreamItem
 from pmx.core.types import Contract
 from pmx.engine.events import SourceStatus
-from pmx.recorder.rawlog import RawLogWriter, encode_event
+from pmx.recorder.rawlog import RawLogWriter
 
 log = logging.getLogger(__name__)
 
@@ -91,10 +91,6 @@ class RecordingSink:
         self.emitted += 1
         if type(ev) is SourceStatus:
             log.log(logging.INFO if ev.connected else logging.WARNING, "%s: %s", ev.source, ev.detail)
-
-    def record_event(self, source: str, ev: msgspec.Struct) -> None:
-        """An engine event replays must reproduce (advice, data fetched at runtime): kind `e`."""
-        self.record(source, "e", encode_event(ev))
 
     def write(self, source: str, item: StreamItem) -> None:
         """A venue stream item (frame or control) as received; `recv_ns` is the stream's own stamp."""

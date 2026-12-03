@@ -53,7 +53,8 @@ if [[ "$with_tui" -eq 1 ]]; then
   if ! command -v cargo >/dev/null && [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
   fi
-  "$HOME/.cargo/bin/cargo" build --release --manifest-path "$repo/tui/Cargo.toml"
+  cargo="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"  # apt's, or the one rustup just installed
+  "$cargo" build --release --manifest-path "$repo/tui/Cargo.toml"
 fi
 
 say "time sync"

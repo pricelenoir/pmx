@@ -1,10 +1,9 @@
-"""Replay recorded sources through their live decoders: one source in recorded order, or several merged
-by receive time, so a session replays in the order it was seen."""
+"""Replay a recorded source through its live decoder, in recorded order (the backtest runner merges sources by
+receive time: `backtest/runner.py`)."""
 
 from __future__ import annotations
 
-import heapq
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 
@@ -30,15 +29,3 @@ def replay(root: Path, source: str, decoder: Decoder, start: date | None = None,
         for ev in _decode(rec, decoder):
             yield rec[0], ev
 
-
-def replay_merged(root: Path, decoders: Mapping[str, Decoder | None], start: date | None = None,
-                  end: date | None = None) -> Iterator[tuple[int, str, object]]:
-    """(recv_ns, source, event) across sources, merged by receive time; ties keep `decoders` order.
-    A source mapped to None contributes only its `m` and `e` records."""
-    def tagged(source: str) -> Iterator[tuple[int, str, Record]]:
-        for rec in iter_records(log_files(root, source, start, end)):
-            yield rec[0], source, rec
-
-    for ns, source, rec in heapq.merge(*(tagged(s) for s in decoders), key=lambda r: r[0]):
-        for ev in _decode(rec, decoders[source]):
-            yield ns, source, ev

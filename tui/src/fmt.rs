@@ -1,6 +1,6 @@
 //! Display formatting for the integer units.
 
-use chrono::{Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Weekday};
 
 /// 56¢, 56.5¢, 0.25¢ — same as `pmx.core.units.cents`.
 pub fn cents(p: i64) -> String {
@@ -107,14 +107,19 @@ pub fn day(ts_ms: i64) -> String {
     Local.timestamp_millis_opt(ts_ms).single().map(|t| t.format("%a %m/%d").to_string()).unwrap_or_default()
 }
 
-/// Local midnight today, in ms.
+/// Midnight today in New York, in ms: the day the engine's risk, portfolio and analytics count from.
 pub fn midnight(now_ms: i64) -> i64 {
-    Local
-        .timestamp_millis_opt(now_ms)
-        .single()
-        .and_then(|t| t.date_naive().and_hms_opt(0, 0, 0))
-        .and_then(|t| t.and_local_timezone(Local).earliest())
-        .map_or(now_ms - now_ms.rem_euclid(86_400_000), |t| t.timestamp_millis())
+    // shortcut: the US daylight-saving rule since 2007, hardcoded; use chrono-tz if the rule changes.
+    let edt = |utc: NaiveDateTime| {
+        let y = utc.year();
+        let sunday = |m, n| NaiveDate::from_weekday_of_month_opt(y, m, Weekday::Sun, n).unwrap();
+        (sunday(3, 2).and_hms_opt(7, 0, 0).unwrap()..sunday(11, 1).and_hms_opt(6, 0, 0).unwrap()).contains(&utc)
+    };
+    let offset = |utc| TimeDelta::hours(if edt(utc) { 4 } else { 5 });
+    let Some(now) = DateTime::from_timestamp_millis(now_ms).map(|t| t.naive_utc()) else { return now_ms };
+    let day = (now - offset(now)).date().and_hms_opt(0, 0, 0).unwrap();
+    // 05:00 UTC is midnight-ish in New York and before either switch (06:00/07:00 UTC): the offset in force at midnight
+    (day + offset(day + TimeDelta::hours(5))).and_utc().timestamp_millis()
 }
 
 /// Compact time until `ts_ms`: 9d 3h, 3h 12m, 12m, <1m.
@@ -186,7 +191,14 @@ mod tests {
         assert_eq!(signed_cents(-3.0), "0.0¢");
         assert_eq!(duration(45_000), "45s");
         assert_eq!(duration(3 * 3_600_000 + 12 * 60_000), "3h 12m");
-        let now = 1_792_000_000_000;
-        assert!(midnight(now) <= now && now - midnight(now) < 86_400_000);
+        let ms = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
+        for (now, day) in [
+            ("2026-07-04T12:00:00Z", "2026-07-04T04:00:00Z"), // summer: EDT
+            ("2026-12-02T03:00:00Z", "2026-12-01T05:00:00Z"), // still yesterday in New York
+            ("2026-03-08T12:00:00Z", "2026-03-08T05:00:00Z"), // DST starts at 2 a.m.: midnight was EST
+            ("2026-11-01T12:00:00Z", "2026-11-01T04:00:00Z"), // DST ends at 2 a.m.: midnight was EDT
+        ] {
+            assert_eq!(midnight(ms(now)), ms(day), "{now}");
+        }
     }
 }

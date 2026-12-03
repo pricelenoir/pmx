@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import heapq
 import pathlib
 import time
-from datetime import date
 from pathlib import Path
 
 import msgspec
 import pytest
 
 from pmx import plugins
-from pmx.advisors.base import AdvisorEnv, AdvisorParams, AdvisorSpec, Paused, backtest_refusal
+from pmx.advisors.base import AdvisorEnv, AdvisorParams, AdvisorSpec, Paused
 from pmx.advisors.view import EntityView, FeedView
 from pmx.advisors.worker import AdviceLine, AdvisorLink, AdvisorRunner, LogLine
 from pmx.core.types import BookSnapshot, Contract, Trade
@@ -248,28 +248,6 @@ def test_scripted_advice_follows_its_schedule_and_fans_out_by_series():
             plugins.build_params(ScriptedAdvice, {"steps": [bad]})
 
 
-def test_only_deterministic_advisors_trained_before_the_window_run_in_backtests():
-    from pmx.advisors.reference.scripted_advice import ScriptedAdvice
-
-    class Hosted:
-        pass
-
-    class Local:
-        deterministic = True
-        trained_until = "2026-01-31"
-
-    class Unsure:
-        deterministic = True
-
-    assert backtest_refusal(ScriptedAdvice, date(2025, 9, 1)) is None
-    assert "isn't deterministic: backtests replay its recorded advice only" in \
-        backtest_refusal(Hosted, date(2026, 3, 1))
-    assert "starts 2026-01-15, not after advisor Local's trained_until 2026-01-31" in \
-        backtest_refusal(Local, date(2026, 1, 15))
-    assert backtest_refusal(Local, date(2026, 2, 1)) is None
-    assert "declares no trained_until" in backtest_refusal(Unsure, date(2026, 3, 1))
-
-
 # ---- advisors can't place orders --------------------------------------------------------------------------------
 
 _ORDERISH = ("order", "place", "take", "quote", "cancel", "broker", "intent")
@@ -432,7 +410,7 @@ def _rows(ledger) -> dict[str, list]:
 
 def test_a_recorded_paper_session_with_advice_replays_to_an_identical_ledger(tmp_path):
     from pmx.recorder.rawlog import encode_event
-    from pmx.recorder.replay import replay_merged
+    from pmx.recorder.replay import replay
     from pmx.recorder.sink import RecordingSink
 
     holder: list = []
@@ -473,7 +451,10 @@ def test_a_recorded_paper_session_with_advice_replays_to_an_identical_ledger(tmp
     assert len(live_rows["fills"]) == 3 and len(live_rows["settled"]) == 1, "the advice traded, and it settled"
 
     clock2, engine2, ledger2 = _paper_session()
-    for ns, source, ev in replay_merged(tmp_path, {"market": None, "advisors": None}):
+    def recorded(order: int, source: str):  # (receive ns, source order, source, event)
+        return ((ns, order, source, ev) for ns, ev in replay(tmp_path, source, None))
+
+    for ns, _, source, ev in heapq.merge(recorded(0, "market"), recorded(1, "advisors"), key=lambda r: r[:2]):
         clock2.advance(ns // 1_000_000)
         engine2.dispatch(ev, ns // 1_000_000, source)
     assert _rows(ledger2) == live_rows

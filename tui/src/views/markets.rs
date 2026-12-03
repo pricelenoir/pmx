@@ -3,7 +3,7 @@
 //! Right: the L2 book with bids and asks side by side, best prices on top, and a chart that
 //! cycles price / depth / heatmap.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
@@ -16,7 +16,7 @@ use ratatui::widgets::{
 
 use super::{Col, cell, fit, mode_badge, panel, position, state_style};
 use crate::app::{App, ChartMode, Link, Sort};
-use crate::charts::{Heatmap, bounds};
+use crate::charts::{Heatmap, bounds, steps};
 use crate::feed::Market;
 use crate::fmt::{self, cents, cents_f, qty, qty_short, trunc};
 use crate::proto::Side;
@@ -90,18 +90,25 @@ fn draw_left(f: &mut Frame, app: &App, th: &Theme, area: Rect, now_ms: i64) {
     }
 }
 
-/// The book on top, the chart below.
+/// The book on top (as tall as its levels), the chart below.
 fn draw_right(f: &mut Frame, app: &App, th: &Theme, area: Rect, now_ms: i64) {
     let m = app.selected_market();
     let h = area.height;
-    let chart_h = if h >= 30 {
+    let chart_min = if h >= 30 {
         h * 45 / 100
     } else if h >= 22 {
         10
     } else {
         0
     };
-    let [book, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(chart_h)]).areas(area);
+    // Levels per side plus our working orders (which may add levels), a header, and borders.
+    let rows = m.map_or(0, |m| {
+        let depth = m.book.as_ref().map_or(0, |b| b.bids.len().max(b.asks.len()));
+        depth + app.feed.working_on(&m.contract.ticker).count()
+    }) as u16;
+    let book_h = if chart_min == 0 { h } else { (rows + 3).clamp(6, h - chart_min) };
+    let chart_h = h - book_h;
+    let [book, bottom] = Layout::vertical([Constraint::Length(book_h), Constraint::Length(chart_h)]).areas(area);
     draw_ladder(f, app, m, th, book, now_ms);
     if chart_h == 0 {
         return;
@@ -698,15 +705,19 @@ fn draw_price(
 ) {
     let since = now_ms - CHART_WINDOW_MS;
     let x = |ts: i64| (ts - now_ms) as f64 / 60_000.0;
-    let cents_of = |p: f64| p / 100.0;
-    let mut mids: Vec<(f64, f64)> =
-        m.history.iter().filter(|&&(t, _)| t >= since).map(|&(t, p)| (x(t), cents_of(p))).collect();
+    // A series in the window, starting with the value already in force when it opens, in ¢.
+    let held = |h: &VecDeque<(i64, f64)>, scale: f64| -> Vec<(f64, f64)> {
+        let from = h.partition_point(|&(t, _)| t < since).saturating_sub(1);
+        h.range(from..).map(|&(t, p)| (x(t.max(since)), p * scale)).collect()
+    };
+    let mut mids = held(&m.history, 0.01);
     // Carry the current mid to "now" so a quiet market still draws a line.
     if let Some(&(_, p)) = m.history.back()
         && m.book.is_some()
     {
-        mids.push((0.0, cents_of(p)));
+        mids.push((0.0, p / 100.0));
     }
+    let mids = steps(&mids);
     type Fair<'a> = (usize, &'a String, Vec<(f64, f64)>);
     let fairs: Vec<Fair> = app
         .feed
@@ -715,12 +726,11 @@ fn draw_price(
         .enumerate()
         .filter_map(|(i, name)| {
             let h = m.fair_history.get(name)?;
-            let mut pts: Vec<(f64, f64)> =
-                h.iter().filter(|&&(t, _)| t >= since).map(|&(t, p)| (x(t), p * 100.0)).collect();
+            let mut pts = held(h, 100.0);
             if let Some(&(_, p)) = h.back() {
                 pts.push((0.0, p * 100.0));
             }
-            Some((i, name, pts))
+            Some((i, name, steps(&pts)))
         })
         .collect();
     let prints = |side: Side| -> Vec<(f64, f64)> {
@@ -746,11 +756,20 @@ fn draw_price(
         return;
     };
     let (lo, hi) = ((lo - 1.0).max(0.0).floor(), (hi + 1.0).min(100.0).ceil());
-    let x0 = all().map(|p| p.0).fold(0.0, f64::min).min(-1.0);
+    // Span the data (at least 15 s) so a fresh session isn't squeezed against "now".
+    let x0 = all().map(|p| p.0).fold(0.0, f64::min).min(-0.25);
+    let x0_label = if x0 > -1.0 { format!("{:.0}s", x0 * 60.0) } else { format!("{x0:.0}m") };
 
+    let w = crate::charts::legend_width(
+        ["book mid"]
+            .into_iter()
+            .chain(fairs.iter().map(|(_, n, _)| n.as_ref()))
+            .chain((!my_buys.is_empty()).then_some("my buy"))
+            .chain((!my_sells.is_empty()).then_some("my sell")),
+    );
     let mut datasets = vec![
         Dataset::default()
-            .name("book mid")
+            .name(format!("{:<w$}", "book mid"))
             .marker(Marker::Braille)
             .graph_type(GraphType::Line)
             .style(th.accent)
@@ -759,7 +778,7 @@ fn draw_price(
     for (i, name, pts) in &fairs {
         datasets.push(
             Dataset::default()
-                .name(name.to_string())
+                .name(format!("{name:<w$}"))
                 .marker(Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(th.series(*i))
@@ -771,7 +790,7 @@ fn draw_price(
     if !my_buys.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("my buy")
+                .name(format!("{:<w$}", "my buy"))
                 .marker(Marker::Custom('▲'))
                 .graph_type(GraphType::Scatter)
                 .style(th.up)
@@ -781,7 +800,7 @@ fn draw_price(
     if !my_sells.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("my sell")
+                .name(format!("{:<w$}", "my sell"))
                 .marker(Marker::Custom('▼'))
                 .graph_type(GraphType::Scatter)
                 .style(th.down)
@@ -795,7 +814,7 @@ fn draw_price(
         .x_axis(
             Axis::default()
                 .bounds([x0, 0.0])
-                .labels([Span::styled(format!("{x0:.0}m"), th.muted), Span::styled("now", th.muted)])
+                .labels([Span::styled(x0_label, th.muted), Span::styled("now", th.muted)])
                 .style(th.border),
         )
         .y_axis(
@@ -833,27 +852,26 @@ fn draw_depth(f: &mut Frame, m: &Market, th: &Theme, block: ratatui::widgets::Bl
     let bids = depth_steps(book.levels(Side::Bid).filter(near));
     let asks = depth_steps(book.levels(Side::Ask).filter(near));
     let top = bids.iter().chain(&asks).map(|p| p.1).fold(1.0, f64::max) * 1.05;
-    let xs = bids.iter().chain(&asks).map(|p| p.0);
-    let [x_lo, x_hi] = bounds(xs, 0.02, 2.0).unwrap_or([0.0, 100.0]);
-    let mid_line = [(mid / 100.0, 0.0), (mid / 100.0, top)];
+    // Symmetric about the mid, so the middle label sits on the mid line; near 0¢ or $1 the axis stops at the
+    // price range and drops that label, which would no longer be at the mid.
+    let mid_c = mid / 100.0;
+    let reach = bids.iter().chain(&asks).map(|p| (p.0 - mid_c).abs()).fold(1.0, f64::max) * 1.02;
+    let [x_lo, x_hi] = [(mid_c - reach).max(0.0), (mid_c + reach).min(100.0)];
+    let mut labels = vec![Span::styled(format!("bids {x_lo:.0}¢"), th.bid)];
+    if x_hi - mid_c == mid_c - x_lo {
+        labels.push(Span::styled(format!("mid {mid_c:.1}¢"), th.muted));
+    }
+    labels.push(Span::styled(format!("{x_hi:.0}¢ asks"), th.ask));
+    let mid_line = [(mid_c, 0.0), (mid_c, top)];
+    // No legend: it covered the deep end of a side, and side + color already say bid / ask.
     let datasets = vec![
-        Dataset::default().name("bids").marker(Marker::Braille).graph_type(GraphType::Line).style(th.bid).data(&bids),
-        Dataset::default().name("asks").marker(Marker::Braille).graph_type(GraphType::Line).style(th.ask).data(&asks),
+        Dataset::default().marker(Marker::Braille).graph_type(GraphType::Line).style(th.bid).data(&bids),
+        Dataset::default().marker(Marker::Braille).graph_type(GraphType::Line).style(th.ask).data(&asks),
         Dataset::default().marker(Marker::Dot).graph_type(GraphType::Line).style(th.muted).data(&mid_line),
     ];
     let chart = Chart::new(datasets)
         .block(block)
-        .legend_position(Some(LegendPosition::TopRight))
-        .x_axis(
-            Axis::default()
-                .bounds([x_lo, x_hi])
-                .labels([
-                    Span::styled(format!("{x_lo:.0}¢"), th.muted),
-                    Span::styled(format!("mid {:.1}¢", mid / 100.0), th.muted),
-                    Span::styled(format!("{x_hi:.0}¢"), th.muted),
-                ])
-                .style(th.border),
-        )
+        .x_axis(Axis::default().bounds([x_lo, x_hi]).labels(labels).style(th.border))
         .y_axis(
             Axis::default()
                 .bounds([0.0, top])
@@ -934,6 +952,16 @@ mod tests {
     }
 
     #[test]
+    fn book_is_as_tall_as_its_levels_and_the_chart_takes_the_rest() {
+        let app = v2(NOW);
+        let s = render(&app, 200, 60);
+        let lines: Vec<&str> = s.lines().collect();
+        let book = lines.iter().position(|l| l.contains("Book · YES")).unwrap();
+        let chart = lines.iter().position(|l| l.contains("Chart [v]")).unwrap();
+        assert!(chart - book <= 10, "no empty rows under a short book: {s}");
+    }
+
+    #[test]
     fn left_column_stacks_list_contract_slots_activity() {
         let app = v2(NOW);
         let s = render(&app, 200, 60);
@@ -1000,6 +1028,21 @@ mod tests {
         key(&mut app, 'v');
         let s = render(&app, 200, 60);
         assert!(s.contains('▓') || s.contains('█') || s.contains('▒'), "heatmap cells");
+    }
+
+    #[test]
+    fn depth_axis_stays_within_zero_to_a_dollar() {
+        let mut app = v2(NOW);
+        let hou = "DEMO-NFL-26OCT18HOUJAC-HOU";
+        let book = format!(
+            r#"{{"t":"book","ticker":"{hou}","bids":[[200,500],[100,900]],"asks":[[500,400],[1300,800]],"ts_ms":9}}"#
+        );
+        app.on_msg(crate::proto::parse(&book).unwrap(), NOW);
+        key(&mut app, 'v');
+        let s = render(&app, 200, 60);
+        let axis = s.lines().find(|l| l.contains("bids ")).expect("depth axis labels");
+        assert!(axis.contains("bids 0¢") && axis.contains("13¢ asks"), "{axis}");
+        assert!(!axis.contains("mid"), "the mid label would sit off the mid: {axis}");
     }
 
     #[test]

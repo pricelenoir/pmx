@@ -9,7 +9,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph, Sparkline, Widget};
+use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph, Widget};
 
 use crate::feed::HeatCol;
 use crate::fmt;
@@ -18,6 +18,12 @@ use crate::theme::Theme;
 
 /// `[lo, hi]` of `values` widened by `pad` × span on each side; a single value or a flat
 /// series gets a span of `min_span` so it draws mid-panel. None when empty.
+/// Width to pad legend names to: ratatui draws the legend box without clearing it, so a short name leaves
+/// chart pixels showing through to its right.
+pub fn legend_width<'a>(names: impl IntoIterator<Item = &'a str>) -> usize {
+    names.into_iter().map(|n| n.chars().count()).max().unwrap_or(0)
+}
+
 pub fn bounds(values: impl IntoIterator<Item = f64>, pad: f64, min_span: f64) -> Option<[f64; 2]> {
     let (lo, hi) =
         values.into_iter().filter(|v| v.is_finite()).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
@@ -57,13 +63,15 @@ pub fn thin(points: &[(f64, f64)], n: usize) -> Vec<(f64, f64)> {
     out
 }
 
-/// Bucket maxima of `values` into `width` columns (for sparklines).
-pub fn columns(values: &[u64], width: usize) -> Vec<u64> {
-    if values.len() <= width || width == 0 {
-        return values.to_vec();
+/// A value that holds until it changes (a mid, a forecast), as a staircase: a line through
+/// the raw points would show a gradual move between updates that never happened.
+pub fn steps(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(points.len() * 2);
+    for w in points.windows(2) {
+        out.extend([w[0], (w[1].0, w[0].1)]);
     }
-    let per = values.len().div_ceil(width);
-    values.chunks(per).map(|c| c.iter().copied().max().unwrap_or(0)).collect()
+    out.extend(points.last());
+    out
 }
 
 const EIGHTHS_UP: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -189,14 +197,19 @@ impl Widget for Heatmap<'_> {
             let r = (top - p) / self.tick;
             (p <= top && r < area.height as i64).then_some(r as u16)
         };
-        let max = cols
+        // Shade by quartile among the visible levels: scaled by the largest, one huge level
+        // left everything else the same faint shade.
+        let mut sizes: Vec<i64> = cols
             .iter()
             .flat_map(|c| c.bids.iter().chain(&c.asks))
             .filter(|&&(p, _)| row_of(p).is_some())
             .map(|&(_, q)| q)
-            .max()
-            .unwrap_or(1)
-            .max(1) as f64;
+            .collect();
+        sizes.sort_unstable();
+        let shade_of = |q: i64| {
+            let rank = (sizes.partition_point(|&s| s < q) + sizes.partition_point(|&s| s <= q)) / 2; // ties: mid-rank
+            1 + (rank * 4 / sizes.len().max(1)).min(3)
+        };
         for r in (0..area.height).step_by(4) {
             let label = fmt::cents(top - r as i64 * self.tick);
             buf.set_string(area.x, area.y + r, format!("{label:>4}"), th.muted);
@@ -206,9 +219,7 @@ impl Widget for Heatmap<'_> {
             for (levels, style) in [(&c.bids, th.bid), (&c.asks, th.ask)] {
                 for &(p, q) in levels.iter() {
                     if let Some(r) = row_of(p) {
-                        // sqrt so mid-sized levels stay visible next to one huge one
-                        let shade = ((q as f64 / max).sqrt() * 4.0).ceil().clamp(1.0, 4.0) as usize;
-                        buf[(x, area.y + r)].set_char(SHADES[shade]).set_style(style);
+                        buf[(x, area.y + r)].set_char(SHADES[shade_of(q)]).set_style(style);
                     }
                 }
             }
@@ -241,8 +252,8 @@ struct Drawn {
 }
 
 /// Equity curves with their high-water marks over `window` = (start, now) ms, fill
-/// markers (`▲` buy, `▼` sell, at their time and the curve's value), and a drawdown
-/// sparkline for the first curve beneath. Money axis in dollars.
+/// markers (`▲` buy, `▼` sell, at their time and the curve's value), and the first curve's
+/// drawdown beneath on the same time axis. Money axis in dollars.
 pub fn draw_equity(
     f: &mut Frame,
     area: Rect,
@@ -285,13 +296,20 @@ pub fn draw_equity(
         fills.iter().filter(|f| f.1 == Side::Bid && f.0 >= x0).map(|f| (f.0 as f64, dollars(at(f.0)))).collect();
     let sells: Vec<(f64, f64)> =
         fills.iter().filter(|f| f.1 == Side::Ask && f.0 >= x0).map(|f| (f.0 as f64, dollars(at(f.0)))).collect();
+    let w = legend_width(
+        lines
+            .iter()
+            .map(|l| l.name.as_str())
+            .chain((!buys.is_empty()).then_some("buy"))
+            .chain((!sells.is_empty()).then_some("sell")),
+    );
     let mut datasets = vec![];
     for l in &lines {
         datasets
             .push(Dataset::default().marker(Marker::Braille).graph_type(GraphType::Line).style(th.muted).data(&l.hwm));
         datasets.push(
             Dataset::default()
-                .name(l.name.clone())
+                .name(format!("{:<w$}", l.name))
                 .marker(Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(l.style)
@@ -301,7 +319,7 @@ pub fn draw_equity(
     if !buys.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("buy")
+                .name(format!("{:<w$}", "buy"))
                 .marker(Marker::Custom('▲'))
                 .graph_type(GraphType::Scatter)
                 .style(th.up)
@@ -311,7 +329,7 @@ pub fn draw_equity(
     if !sells.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("sell")
+                .name(format!("{:<w$}", "sell"))
                 .marker(Marker::Custom('▼'))
                 .graph_type(GraphType::Scatter)
                 .style(th.down)
@@ -323,35 +341,49 @@ pub fn draw_equity(
         if span > 2 * 86_400_000 { fmt::day(ts) } else { fmt::clock(ts).chars().take(5).collect() }
     };
     let money = |v: f64| fmt::money_short((v * 1e6) as i64);
+    const DD: &str = "drawdown";
+    let worst = first.iter().map(|p| p.2).max().unwrap_or(0).max(0);
+    let (lo_s, hi_s, dd_lo) = (money(lo), money(hi), format!("-{}", fmt::money_short(worst)));
+    // The drawdown strip is its own chart on the same time axis; equal-width y labels put both
+    // y axes in the same column (ratatui sizes that gutter from the y labels and the first x label).
+    let first_x = label(x0);
+    let w = [lo_s.chars().count(), hi_s.chars().count(), first_x.chars().count().saturating_sub(1)]
+        .into_iter()
+        .chain((dd_area.height > 0).then(|| dd_lo.chars().count().max(DD.len())))
+        .max()
+        .unwrap_or(0);
+    let pad = |s: &str| format!("{s:>w$}");
+    let x_bounds = [x0 as f64, now_ms as f64];
     let chart = Chart::new(datasets)
         .legend_position(Some(LegendPosition::TopLeft))
         .hidden_legend_constraints((Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)))
         .x_axis(
             Axis::default()
-                .bounds([x0 as f64, now_ms as f64])
-                .labels([Span::styled(label(x0), th.muted), Span::styled("now", th.muted)])
+                .bounds(x_bounds)
+                .labels([Span::styled(first_x, th.muted), Span::styled("now", th.muted)])
                 .style(th.border),
         )
         .y_axis(
             Axis::default()
                 .bounds([lo, hi])
-                .labels([Span::styled(money(lo), th.muted), Span::styled(money(hi), th.muted)])
+                .labels([Span::styled(pad(&lo_s), th.muted), Span::styled(pad(&hi_s), th.muted)])
                 .style(th.border),
         );
     f.render_widget(chart, chart_area);
     if dd_area.height > 0 {
-        let dd: Vec<u64> = first.iter().map(|&(_, _, d)| (d.max(0) / 10_000) as u64).collect();
-        let worst = first.iter().map(|p| p.2).max().unwrap_or(0);
-        let [label_area, spark_area] = Layout::horizontal([Constraint::Length(14), Constraint::Fill(1)]).areas(dd_area);
-        f.render_widget(
-            Paragraph::new(vec![
-                Line::styled("drawdown", th.muted),
-                Line::styled(format!("max {}", fmt::money_short(worst)), th.down),
-            ]),
-            label_area,
+        let dd: Vec<(f64, f64)> = first.iter().map(|&(t, _, d)| (t as f64, -dollars(d.max(0)))).collect();
+        let dd = thin(&dd, width);
+        let strip = Chart::new(vec![
+            Dataset::default().marker(Marker::HalfBlock).graph_type(GraphType::Area).style(th.down).data(&dd),
+        ])
+        .x_axis(Axis::default().bounds(x_bounds))
+        .y_axis(
+            Axis::default()
+                .bounds([-dollars(worst).max(0.01), 0.0])
+                .labels([Span::styled(pad(&dd_lo), th.down), Span::styled(pad(DD), th.muted)])
+                .style(th.border),
         );
-        let data = columns(&dd, spark_area.width as usize);
-        f.render_widget(Sparkline::default().data(&data).style(th.down), spark_area);
+        f.render_widget(strip, dd_area);
     }
 }
 
@@ -382,17 +414,17 @@ mod tests {
         assert!(thin(&[], 10).is_empty());
     }
 
-    #[test]
-    fn columns_bucket_maxima() {
-        assert_eq!(columns(&[1, 5, 2, 2, 9, 0], 3), [5, 2, 9]);
-        assert_eq!(columns(&[1, 2], 10), [1, 2]);
-    }
-
     fn render(w: impl Widget, width: u16, height: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         term.draw(|f| f.render_widget(w, f.area())).unwrap();
         let buf = term.backend().buffer();
         (0..height).map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect()).collect()
+    }
+
+    #[test]
+    fn steps_hold_each_value_until_the_next() {
+        assert_eq!(steps(&[(0.0, 1.0), (2.0, 3.0)]), [(0.0, 1.0), (2.0, 1.0), (2.0, 3.0)]);
+        assert!(steps(&[]).is_empty());
     }
 
     #[test]
@@ -423,6 +455,36 @@ mod tests {
     }
 
     #[test]
+    fn drawdown_strip_shares_the_equity_time_axis() {
+        let th = Theme::new(false);
+        let pts: Vec<EquityPoint> = (0..100).map(|i| (i * 60_000, 5_000_000 - i * 10_000, i * 10_000)).collect();
+        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        let curves = [Curve { name: "eq".into(), style: th.accent, points: &pts }];
+        term.draw(|f| draw_equity(f, f.area(), &th, Block::default(), &curves, &[], (0, 99 * 60_000))).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..16).map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect()).collect();
+        let axis = |r: &String| r.chars().position(|c| c == '│');
+        let dd = rows.iter().position(|r| r.contains("drawdown")).expect("strip labelled");
+        assert_eq!(axis(&rows[0]), axis(&rows[dd]), "y axes in one column: {rows:#?}");
+        assert!(rows[dd..].iter().any(|r| r.contains("-$0.99")), "the worst drawdown labels the floor: {rows:#?}");
+    }
+
+    #[test]
+    fn nothing_shows_through_the_legend_box() {
+        let th = Theme::new(false);
+        // Falls through the top-left corner, where the legend sits, with fills on it.
+        let pts: Vec<EquityPoint> = (0..100).map(|i| (i * 60_000, 9_000_000 - i * 80_000, 0)).collect();
+        let fills: Vec<(i64, Side)> = (0..20).map(|i| (i * 60_000, Side::Bid)).collect();
+        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        let curves = [Curve { name: "paper equity".into(), style: th.accent, points: &pts }];
+        term.draw(|f| draw_equity(f, f.area(), &th, Block::default(), &curves, &fills, (0, 99 * 60_000))).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..16).map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect()).collect();
+        let row = rows.iter().find(|r| r.contains("buy")).expect("legend drawn");
+        assert!(row.contains("buy         │"), "padded to the box's width: {rows:#?}");
+    }
+
+    #[test]
     fn heatmap_draws_levels_prints_and_labels() {
         let th = Theme::new(false);
         let cols: VecDeque<HeatCol> = (0..3)
@@ -433,6 +495,7 @@ mod tests {
         let all = rows.concat();
         assert!(all.contains('▲'), "the print");
         assert!(all.contains('█'), "the biggest level is solid");
+        assert!(all.contains('░'), "the smallest is faint");
         assert!(rows[0].starts_with(" 59¢"), "labels from the top row: {rows:?}");
         let empty = VecDeque::new();
         let rows = render(Heatmap { cols: &empty, prints: &[], tick: 100, th: &th }, 20, 4);

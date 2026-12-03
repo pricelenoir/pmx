@@ -93,6 +93,7 @@ class LiveBroker:
         self.instance, self.prefix = instance, f"pmx-{instance}-"
         self.live, self.positions = live, positions
         self.orders: dict[str, LiveOrder] = {}  # client order id -> working or recently finished order
+        self._working: dict[str, LiveOrder] = {}  # the unfinished ones: what per-event loops walk
         self.by_id: dict[str, str] = {}  # venue order id -> client order id
         self.unattributed = 0
         self.reconciles = 0
@@ -110,7 +111,7 @@ class LiveBroker:
     # ---- writes (engine thread; never wait) -----------------------------------------------------------------
 
     def place_now(self, req: OrderRequest, slot: str, state: State, now_ms: int) -> list[Event]:
-        o = self.orders[req.client_order_id] = LiveOrder(req, slot, now_ms)
+        o = self.orders[req.client_order_id] = self._working[req.client_order_id] = LiveOrder(req, slot, now_ms)
         self._spawn(self._place(o))
         return []
 
@@ -194,7 +195,7 @@ class LiveBroker:
         elif t is Trade:
             mid = market_id(ev.venue, ev.ticker)
             side = "ask" if ev.taker_side == "bid" else "bid"  # the resting side it traded with
-            for o in self.orders.values():
+            for o in self._working.values():
                 if o.mid == mid and o.ahead is not None and o.req.side == side and o.req.price == ev.price:
                     o.ahead -= ev.qty
         elif t is OrderUpdate:
@@ -202,12 +203,12 @@ class LiveBroker:
             if ev.mode == "live" and ev.status == "open" and o is not None and o.ahead is None:
                 o.ahead = self._displayed(o, state)
         elif t is StreamReset:
-            for o in self.orders.values():
+            for o in self._working.values():
                 if o.req.venue == ev.venue:
                     o.ahead = None
         elif t is BookSnapshot:
             mid = market_id(ev.venue, ev.ticker)
-            for o in self.orders.values():
+            for o in self._working.values():
                 if o.mid == mid and o.ahead is None and o.status == "open":
                     o.ahead = self._displayed(o, state)
         elif t is AccountSnapshot:
@@ -340,8 +341,8 @@ class LiveBroker:
                 others += 1
             else:
                 foreign += 1
-        lost = [o for o in self.orders.values()
-                if not o.final and (o.unknown or o.order_id is not None) and o.req.client_order_id not in on_venue]
+        lost = [o for o in list(self._working.values())
+                if (o.unknown or o.order_id is not None) and o.req.client_order_id not in on_venue]
         if lost:
             recent = {v.client_order_id: v for v in
                       await self.venue.orders(since_ms=min(o.placed_ms for o in lost) - 60_000)}
@@ -380,7 +381,7 @@ class LiveBroker:
         """Where catching up on fills starts: the ledger's last live fill, or the oldest live order still open (in
         the ledger or here). A fresh ledger with nothing open starts now: the account's older fills belong to other
         data dirs, and would all read as fills pmx didn't place."""
-        starts = [o.placed_ms for o in self.orders.values() if not o.final]
+        starts = [o.placed_ms for o in self._working.values()]
         if self.ledger is not None:
             last = self.ledger.last_fill_ms("live")
             starts += [last] if last is not None else []
@@ -415,7 +416,7 @@ class LiveBroker:
 
     def _adopt(self, v: VenueOrder, slot: str) -> None:
         req = OrderRequest(v.venue, v.ticker, v.side, v.price, v.qty, "gtc", True, v.client_order_id, slot)
-        o = self.orders[v.client_order_id] = LiveOrder(req, slot, v.ts_ms)
+        o = self.orders[v.client_order_id] = self._working[v.client_order_id] = LiveOrder(req, slot, v.ts_ms)
         self._known(o, v.order_id)
         o.filled = v.filled
         self._set(o, "open", reason=ADOPTED, ts_ms=v.ts_ms)
@@ -448,7 +449,7 @@ class LiveBroker:
     def check_expired(self) -> int:
         """Ask the venue about open orders past their expiry (again every `EXPIRY_RECHECK_MS` while it says resting)."""
         now, n = self.clock(), 0
-        for o in self.orders.values():
+        for o in list(self._working.values()):
             exp = o.req.expires_ms
             if (o.status != "open" or o.order_id is None or exp is None or now < exp + EXPIRY_GRACE_MS
                     or (o.asked_ms is not None and now - o.asked_ms < EXPIRY_RECHECK_MS)):
@@ -460,7 +461,7 @@ class LiveBroker:
 
     async def refresh_queue(self) -> int:
         """Set each resting order's place in line from the venue; returns how many were known."""
-        resting = {o.order_id: o for o in self.orders.values() if o.status == "open" and o.order_id}
+        resting = {o.order_id: o for o in self._working.values() if o.status == "open" and o.order_id}
         if not resting:
             return 0
         got = await self.venue.queue_positions(sorted({o.req.ticker for o in resting.values()}))
@@ -472,7 +473,7 @@ class LiveBroker:
     # ---- shutdown -------------------------------------------------------------------------------------------
 
     def working(self) -> list[LiveOrder]:
-        return [o for o in self.orders.values() if not o.final]
+        return list(self._working.values())
 
     async def drain(self, timeout: float) -> None:
         """Wait (bounded) for venue calls in flight."""
@@ -511,6 +512,7 @@ class LiveBroker:
 
     def _finish(self, o: LiveOrder, status: str) -> None:
         o.status = status
+        self._working.pop(o.req.client_order_id, None)
         self._finished.append(o.req.client_order_id)
         while len(self._finished) > self.keep:
             old = self.orders.pop(self._finished.popleft(), None)

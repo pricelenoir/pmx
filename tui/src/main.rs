@@ -78,6 +78,10 @@ async fn main() -> anyhow::Result<()> {
                         match ev {
                             NetEvent::Up => app.set_link(Link::Up),
                             NetEvent::Down(e) => app.set_link(Link::Down(e)),
+                            NetEvent::Bad(e) => {
+                                app.feed.skipped(e, now_ms());
+                                app.dirty = true;
+                            }
                             NetEvent::Msg(m) => {
                                 app.on_msg(m, now_ms());
                                 n += 1;

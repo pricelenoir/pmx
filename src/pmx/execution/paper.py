@@ -5,7 +5,8 @@
   that price level updates again, so two takes can't both eat the same size.
 - A resting order joins the back of the queue: `queue_ahead` is the size displayed at its price when it
   was placed. A print at its price eats the queue first and fills it with what's left; a print *through*
-  its price fills it up to the print's size; the opposite side's best price reaching it fills it in full.
+  its price fills it up to the print's size; the opposite side reaching its price fills it from the size
+  displayed there, which then counts as consumed like a take's.
 - A post-only order that would cross is rejected, as the venue would; a plain limit order that crosses
   takes what's visible and rests the rest.
 - Taker and maker fees come from each contract's schedule.
@@ -153,23 +154,23 @@ class PaperBroker:
         return []
 
     def _through(self, mid: MarketId, state: State, now_ms: int) -> list[Event]:
-        """The opposite best reached a resting order's price: it fills in full, at its own price."""
+        """The opposite side reached a resting order's price: it fills at its own price, up to the size displayed
+        at or through it that our own paper orders haven't already consumed."""
         book = state.book(mid)
         if book is None:
             return []
         out: list[Event] = []
         for o in list(self._on.get(mid, ())):
-            best = self._best_available(mid, "ask" if o.req.side == "bid" else "bid", book)
-            if best is not None and (best <= o.req.price if o.req.side == "bid" else best >= o.req.price):
-                self._maker(o, o.remaining, state, now_ms, out)
+            book_side = "ask" if o.req.side == "bid" else "bid"
+            for price, size in book.levels(book_side):
+                if o.remaining == 0 or (price > o.req.price if o.req.side == "bid" else price < o.req.price):
+                    break
+                key = (mid, book_side, price)
+                q = min(size - self._consumed.get(key, 0), o.remaining)
+                if q > 0:
+                    self._consumed[key] = self._consumed.get(key, 0) + q
+                    self._maker(o, q, state, now_ms, out)
         return out
-
-    def _best_available(self, mid: MarketId, book_side: str, book: OrderBook) -> Price | None:
-        """The best price on `book_side` with size our own paper takes haven't already consumed."""
-        for price, size in book.levels(book_side):
-            if size > self._consumed.get((mid, book_side, price), 0):
-                return price
-        return None
 
     def _print(self, t: Trade, mid: MarketId, state: State, now_ms: int) -> list[Event]:
         """A print hits resting orders on the side its taker sold into (`taker_side="ask"` hits bids)."""

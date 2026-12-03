@@ -214,7 +214,15 @@ class FeedHub:
         self._send(msg)
 
     def set_slot(self, msg: proto.SlotMsg, *, send: bool = True) -> str | None:
-        """Returns the ticker whose position changed, if any."""
+        """Returns the ticker whose position changed, if any. A stopped slot is gone: always sent, then forgotten."""
+        if msg.state == "stopped":
+            prev = self.slots.pop(msg.slot, None)
+            self._send(msg)
+            if prev is None:
+                return None
+            _count(self._slots_on, prev.ticker, -1)
+            self._add_position(prev.ticker, prev.mode, -prev.position)
+            return prev.ticker
         prev = self.slots.get(msg.slot)
         self.slots[msg.slot] = msg
         if send:

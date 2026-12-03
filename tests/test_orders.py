@@ -236,6 +236,28 @@ def test_paper_balance_runs_out():
     assert r.om.position(A, T) == 0
 
 
+def test_a_long_covers_its_markets_asks_once():
+    r = Rig()
+    r.act(Take(A, T, "bid", 4_200, 500))  # long 5
+    before = r.om.available("paper")
+    r.act(q(slot=A, bid=None, ask=(6_000, 500)), q(slot=B, bid=None, ask=(6_100, 500)))
+    assert r.om.available("paper") == before - (10_000 - 6_100) * 500, "the second ask isn't covered by the long"
+
+
+def test_manual_orders_off_the_price_grid_or_empty_are_refused():
+    from pmx.control import protocol
+    from pmx.engine.events import Command, CommandResult
+
+    r = Rig()
+    for ref, order in enumerate([protocol.Order(T, "ask", 15_000, 100), protocol.Order(T, "bid", 4_050, 100),
+                                 protocol.Order(T, "bid", 4_000, 0)]):
+        r.send(Command(ref, order, r.clock.now_ms()))
+    results = r.seen.of(CommandResult)
+    assert [x.ok for x in results] == [False, False, False], results
+    assert "isn't a price" in results[0].error and "positive" in results[2].error
+    assert not r.om.orders
+
+
 def test_the_paper_balance_kept_per_market_matches_a_full_recount():
     from pmx.core.units import ONE_DOLLAR
 
@@ -245,10 +267,15 @@ def test_the_paper_balance_kept_per_market_matches_a_full_recount():
             if m == "paper":
                 held[t] = held.get(t, 0) + p.qty
         reserved = sum(-q * ONE_DOLLAR for q in held.values() if q < 0)
+        cover = {t: max(0, q) for t, q in held.items()}
         for o in om.orders.values():
-            if o.mode == "paper":
-                reserved += (o.req.price * o.remaining if o.req.side == "bid"
-                             else (ONE_DOLLAR - o.req.price) * max(0, o.remaining - max(0, held.get(o.mid, 0))))
+            if o.mode != "paper":
+                continue
+            if o.req.side == "bid":
+                reserved += o.req.price * o.remaining
+            else:
+                reserved += (ONE_DOLLAR - o.req.price) * max(0, o.remaining - cover.get(o.mid, 0))
+                cover[o.mid] = max(0, cover.get(o.mid, 0) - o.remaining)
         return om.paper_cash + om._cash["paper"] - om._fees["paper"] - reserved
 
     r = Rig()
@@ -314,7 +341,6 @@ def test_settlement_realizes_yes_no_and_ties(settle, pnl):
     r.send(contract("settled", **settle))
     p = r.ledger.positions("paper", by="slot", include_flat=True)[(A, "kalshi", T)]
     assert p.qty == 0 and p.pnl() == pnl
-    assert r.ledger.pnl_series("paper")[-1][1] == pnl
     assert r.om.position(A, T) == 0 and r.om.pnl(A, "paper", r.state) == pnl
     assert any("settled at" in e.text for e in r.seen.of(LogEvent))
 
@@ -377,8 +403,6 @@ def test_a_scripted_session_matches_the_hand_computed_ledger():
     assert (a.qty, a.cash, a.fees) == (0, 610_000, 4_164)
     assert (b.qty, b.cash, b.fees) == (0, 1_140_000, 67_956)
     assert (a.pnl(), b.pnl()) == (605_836, 1_072_044)
-    assert r.ledger.pnl_series("paper", A)[-1][1] == 605_836
-    assert r.ledger.pnl_series("paper")[-1][1] == 605_836 + 1_072_044
     assert r.om.pnl(A, "paper", r.state) == 605_836 and r.om.pnl("", "paper", r.state) == 1_677_880
 
 

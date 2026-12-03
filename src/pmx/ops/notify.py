@@ -93,12 +93,18 @@ class UptimePing:
                                 "retry = 2"]) + "\n", "uptime URL")
 
 
+def notification_script(title: str, text: str) -> str:
+    """AppleScript for a desktop notification. JSON string syntax is AppleScript's, except `\\uXXXX`: keep non-ASCII
+    (¢, —) as is, or the script doesn't compile."""
+    return (f"display notification {json.dumps(text[:240], ensure_ascii=False)} "
+            f"with title {json.dumps(title[:60], ensure_ascii=False)}")
+
+
 def notify(title: str, text: str) -> None:
     """Deliver an alert everywhere configured; logged either way."""
     log.warning("ALERT %s: %s", title, text)
     if shutil.which("osascript") is not None:
-        script = f"display notification {json.dumps(text[:240])} with title {json.dumps(title[:60])}"
-        _spawn(["osascript", "-e", script])
+        _spawn(["osascript", "-e", notification_script(title, text)])
     url = os.environ.get(WEBHOOK_ENV, "").strip()
     if url:
         send_webhook(url, title, text)

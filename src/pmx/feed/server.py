@@ -210,7 +210,10 @@ class EngineLink:
                 case Contract():
                     cache["contract"][(ev.venue, ev.ticker)] = (now_ms, ev)
                 case SlotStatus():
-                    cache["slot"][ev.slot] = (now_ms, ev)
+                    if ev.state == "stopped":
+                        cache["slot"].pop(ev.slot, None)
+                    else:
+                        cache["slot"][ev.slot] = (now_ms, ev)
                 case OrderUpdate():
                     if ev.status in _WORKING:
                         cache["order"][ev.client_order_id] = (now_ms, ev)

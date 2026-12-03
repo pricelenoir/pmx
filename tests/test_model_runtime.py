@@ -126,6 +126,9 @@ def test_a_raising_model_is_isolated_from_the_other():
 def test_forecast_helper_clamps():
     assert forecast("m", "T", 1.2, 5, 4).p == 1.0 and forecast("m", "T", -0.1, 5, 4).p == 0.0
     assert forecast("m", "T", 0.25, 5, 4, version="v1") == Forecast("m", "T", 0.25, 5, 4, {}, "v1")
+    for bad in (float("nan"), float("inf")):  # a clamp lets NaN through; viewers would get `null`
+        with pytest.raises(ValueError, match="p for T is"):
+            forecast("m", "T", bad, 5, 4)
 
 
 # ---- replay check (acceptance) ----------------------------------------------------------------------------
